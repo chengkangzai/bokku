@@ -132,6 +132,14 @@ class CategoryResource extends Resource
         ];
     }
 
+    /**
+     * Record pages, actions and global search only ever see the current user's data.
+     */
+    public static function getEloquentQuery(): Builder
+    {
+        return parent::getEloquentQuery()->where('user_id', auth()->id());
+    }
+
     public static function getPages(): array
     {
         return [
