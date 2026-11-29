@@ -3,9 +3,11 @@
 namespace App\Mcp\Tools\Accounts;
 
 use App\Enums\AccountType;
+use App\Enums\StatementDateBasis;
 use App\Models\Account;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Validation\Rule;
+use InvalidArgumentException;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\ResponseFactory;
@@ -25,6 +27,8 @@ class UpdateAccountTool extends Tool
             'account_number' => ['nullable', 'string', 'max:255'],
             'notes' => ['nullable', 'string'],
             'is_active' => ['nullable', 'boolean'],
+            'statement_date_basis' => ['nullable', 'string', Rule::enum(StatementDateBasis::class)],
+            'parent_id' => ['nullable', 'integer'],
         ], [
             'id.required' => 'Please specify the account ID to update.',
         ]);
@@ -62,6 +66,20 @@ class UpdateAccountTool extends Tool
             $updates['is_active'] = $validated['is_active'];
         }
 
+        if (isset($validated['statement_date_basis'])) {
+            $updates['statement_date_basis'] = $validated['statement_date_basis'];
+        }
+
+        if (array_key_exists('parent_id', $validated)) {
+            try {
+                $account->assertValidParent($validated['parent_id']);
+            } catch (InvalidArgumentException $exception) {
+                return Response::error($exception->getMessage());
+            }
+
+            $updates['parent_id'] = $validated['parent_id'];
+        }
+
         $account->update($updates);
 
         return Response::structured([
@@ -73,6 +91,7 @@ class UpdateAccountTool extends Tool
                 'balance' => $account->balance,
                 'currency' => $account->currency,
                 'is_active' => $account->is_active,
+                'parent_id' => $account->parent_id,
             ],
         ]);
     }
@@ -99,6 +118,11 @@ class UpdateAccountTool extends Tool
                 ->description('New notes about the account'),
             'is_active' => $schema->boolean()
                 ->description('Whether the account is active'),
+            'statement_date_basis' => $schema->string()
+                ->enum(['transaction_date', 'posting_date'])
+                ->description('Which date the bank statement cycle runs on (credit cards often use posting_date)'),
+            'parent_id' => $schema->integer()
+                ->description('Make this a sub-account of this account ID (null to make it top-level)'),
         ];
     }
 }

@@ -15,8 +15,8 @@ use Filament\Actions\Action;
 use Filament\Actions\BulkAction;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteAction;
-use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
+use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\ColorPicker;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Hidden;
@@ -24,6 +24,7 @@ use Filament\Forms\Components\Radio;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\SpatieMediaLibraryFileUpload;
 use Filament\Forms\Components\SpatieTagsInput;
+use Filament\Forms\Components\TagsInput;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
@@ -46,6 +47,10 @@ use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Filters\TernaryFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 use Spatie\Tags\Tag;
 
 class TransactionResource extends Resource
@@ -70,7 +75,16 @@ class TransactionResource extends Resource
                     ->schema([
                         Section::make('Transaction Details')
                             ->schema([
+                                Toggle::make('force_edit')
+                                    ->label('Edit reconciled amounts, dates and accounts')
+                                    ->helperText('This transaction is reconciled against a statement, so these fields are locked.')
+                                    ->dehydrated(false)
+                                    ->live()
+                                    ->visible(fn (?Transaction $record): bool => (bool) $record?->is_reconciled)
+                                    ->columnSpanFull(),
+
                                 Radio::make('type')
+                                    ->disabled(fn (?Transaction $record, Get $get): bool => static::isLocked($record, $get))
                                     ->required()
                                     ->options(TransactionType::class)
                                     ->inline()
@@ -81,6 +95,7 @@ class TransactionResource extends Resource
                                     ->columnSpanFull(),
 
                                 TextInput::make('amount')
+                                    ->disabled(fn (?Transaction $record, Get $get): bool => static::isLocked($record, $get))
                                     ->required()
                                     ->money()
                                     ->prefix('RM')
@@ -105,6 +120,7 @@ class TransactionResource extends Resource
                                     }),
 
                                 DatePicker::make('date')
+                                    ->disabled(fn (?Transaction $record, Get $get): bool => static::isLocked($record, $get))
                                     ->required()
                                     ->default(now())
                                     ->maxDate(now()),
@@ -122,6 +138,7 @@ class TransactionResource extends Resource
                         Section::make('Accounts & Category')
                             ->schema([
                                 Select::make('account_id')
+                                    ->disabled(fn (?Transaction $record, Get $get): bool => static::isLocked($record, $get))
                                     ->label(fn (Get $get) => match ($get('type')) {
                                         TransactionType::Income => 'To Account',
                                         TransactionType::Expense, TransactionType::Transfer => 'From Account',
@@ -140,6 +157,7 @@ class TransactionResource extends Resource
                                     ),
 
                                 Select::make('to_account_id')
+                                    ->disabled(fn (?Transaction $record, Get $get): bool => static::isLocked($record, $get))
                                     ->label('To Account')
                                     ->relationship(
                                         'toAccount',
@@ -274,6 +292,35 @@ class TransactionResource extends Resource
                                 TextInput::make('reference')
                                     ->maxLength(255)
                                     ->placeholder('Check number, invoice #, etc.'),
+
+                                DatePicker::make('posting_date')
+                                    ->disabled(fn (?Transaction $record, Get $get): bool => static::isLocked($record, $get))
+                                    ->helperText('When the bank posted it, if different from the transaction date'),
+
+                                Grid::make(2)
+                                    ->schema([
+                                        TextInput::make('original_amount')
+                                            ->label('Original amount')
+                                            ->money(),
+
+                                        TextInput::make('original_currency')
+                                            ->label('Original currency')
+                                            ->length(3)
+                                            ->placeholder('USD')
+                                            ->dehydrateStateUsing(fn (?string $state): ?string => $state ? strtoupper($state) : null),
+                                    ]),
+
+                                Select::make('refund_of_id')
+                                    ->label('Refund of')
+                                    ->relationship(
+                                        'refundOf',
+                                        'description',
+                                        fn (Builder $query, ?Transaction $record) => $query->where('user_id', auth()->id())
+                                            ->when($record, fn (Builder $q) => $q->whereKeyNot($record->getKey()))
+                                    )
+                                    ->getOptionLabelFromRecordUsing(fn (Transaction $transaction): string => "{$transaction->date->toDateString()} · {$transaction->description} · ".number_format($transaction->amount, 2))
+                                    ->searchable(['description'])
+                                    ->helperText('Link a refund to the charge it reverses'),
 
                                 Textarea::make('notes')
                                     ->maxLength(65535)
@@ -500,7 +547,7 @@ class TransactionResource extends Resource
                     })
                     ->visible(fn ($record) => ! $record->applied_rule_id),
                 EditAction::make(),
-                DeleteAction::make(),
+                static::deleteAction(),
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
@@ -537,11 +584,178 @@ class TransactionResource extends Resource
                                 ->send();
                         })
                         ->deselectRecordsAfterCompletion(),
-                    DeleteBulkAction::make(),
+                    BulkAction::make('bulk_update')
+                        ->label('Update selected')
+                        ->icon('heroicon-o-pencil-square')
+                        ->schema([
+                            Select::make('category_id')
+                                ->label('Category')
+                                ->options(fn (): array => Category::where('user_id', auth()->id())->orderBy('name')->pluck('name', 'id')->all())
+                                ->searchable(),
+                            Select::make('payee_id')
+                                ->label('Payee')
+                                ->options(fn (): array => Payee::where('user_id', auth()->id())->orderBy('name')->pluck('name', 'id')->all())
+                                ->searchable(),
+                            Textarea::make('notes')
+                                ->helperText('Leave empty to keep each transaction\'s notes'),
+                            TagsInput::make('add_tags')
+                                ->label('Add tags'),
+                        ])
+                        ->action(function (Collection $records, array $data): void {
+                            $updates = array_filter(
+                                Arr::only($data, ['category_id', 'payee_id', 'notes']),
+                                fn (mixed $value): bool => filled($value),
+                            );
+
+                            $records->each(function (Transaction $transaction) use ($updates, $data): void {
+                                if ($updates !== []) {
+                                    $transaction->update($updates);
+                                }
+
+                                if (filled($data['add_tags'] ?? null)) {
+                                    $transaction->attachUserTag($data['add_tags']);
+                                }
+                            });
+
+                            Notification::make()
+                                ->title("Updated {$records->count()} transaction(s)")
+                                ->success()
+                                ->send();
+                        })
+                        ->deselectRecordsAfterCompletion(),
+                    BulkAction::make('reconcile')
+                        ->label('Mark reconciled')
+                        ->icon('heroicon-o-check-badge')
+                        ->color('success')
+                        ->action(fn (Collection $records) => $records->each->update(['is_reconciled' => true]))
+                        ->deselectRecordsAfterCompletion(),
+                    BulkAction::make('unreconcile')
+                        ->label('Mark unreconciled')
+                        ->icon('heroicon-o-x-circle')
+                        ->color('gray')
+                        ->action(fn (Collection $records) => $records->each->update(['is_reconciled' => false]))
+                        ->deselectRecordsAfterCompletion(),
+                    BulkAction::make('delete_selected')
+                        ->label('Delete selected')
+                        ->icon('heroicon-o-trash')
+                        ->color('danger')
+                        ->requiresConfirmation()
+                        ->schema([
+                            Checkbox::make('include_reconciled')
+                                ->label('Also delete reconciled transactions')
+                                ->helperText('Reconciled transactions are skipped unless you tick this.'),
+                        ])
+                        ->action(function (Collection $records, array $data): void {
+                            $includeReconciled = (bool) ($data['include_reconciled'] ?? false);
+                            [$toDelete, $skipped] = $records->partition(
+                                fn (Transaction $transaction): bool => $includeReconciled || ! $transaction->is_reconciled
+                            );
+
+                            DB::transaction(fn () => $toDelete->each(
+                                fn (Transaction $transaction) => $transaction->withoutReconciliationLock()->delete()
+                            ));
+
+                            Notification::make()
+                                ->title("Deleted {$toDelete->count()} transaction(s)")
+                                ->body($skipped->isNotEmpty() ? "Skipped {$skipped->count()} reconciled transaction(s)." : null)
+                                ->success()
+                                ->send();
+                        })
+                        ->deselectRecordsAfterCompletion(),
                 ]),
             ])
             ->defaultSort('date', 'desc')
             ->modifyQueryUsing(fn (Builder $query) => $query->where('user_id', auth()->id()));
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    public static function getGloballySearchableAttributes(): array
+    {
+        return ['description', 'reference', 'notes', 'payee.name'];
+    }
+
+    public static function getGlobalSearchResultTitle(Model $record): string
+    {
+        return $record->description;
+    }
+
+    /**
+     * @param  Transaction  $record
+     * @return array<string, string>
+     */
+    public static function getGlobalSearchResultDetails(Model $record): array
+    {
+        return array_filter([
+            'Date' => $record->date->toDateString(),
+            'Amount' => ($record->account?->currency ?? 'MYR').' '.number_format($record->amount, 2),
+            'Account' => $record->type === TransactionType::Transfer
+                ? "{$record->fromAccount?->name} → {$record->toAccount?->name}"
+                : $record->account?->name,
+            'Payee' => $record->payee?->name,
+        ]);
+    }
+
+    public static function getGlobalSearchEloquentQuery(): Builder
+    {
+        return parent::getGlobalSearchEloquentQuery()
+            ->where('user_id', auth()->id())
+            ->with(['account', 'fromAccount', 'toAccount', 'payee'])
+            ->orderByDesc('date')
+            ->orderByDesc('id');
+    }
+
+    /**
+     * A search that reads as an amount ("2342", "2,342.00", "RM 2342") also
+     * matches transactions of exactly that amount.
+     */
+    protected static function applyGlobalSearchAttributeConstraints(Builder $query, string $search): void
+    {
+        $amount = preg_replace('/^\s*(rm|myr)\s*/i', '', str_replace(',', '', $search));
+
+        if (! preg_match('/^\d+(\.\d{1,2})?$/', trim($amount))) {
+            parent::applyGlobalSearchAttributeConstraints($query, $search);
+
+            return;
+        }
+
+        $cents = (int) round((float) $amount * 100);
+
+        $query->where(function (Builder $query) use ($cents, $search): void {
+            $query->where('amount', $cents)
+                ->orWhere(fn (Builder $text) => parent::applyGlobalSearchAttributeConstraints($text, $search));
+        });
+    }
+
+    /**
+     * Whether locked fields should be read-only: the transaction is reconciled and
+     * the user has not switched on force edit.
+     */
+    public static function isLocked(?Transaction $record, Get $get): bool
+    {
+        return (bool) $record?->is_reconciled && ! $get('force_edit');
+    }
+
+    /**
+     * Delete action that asks for explicit confirmation before deleting a
+     * reconciled transaction, which bypasses the reconciliation lock.
+     */
+    public static function deleteAction(): DeleteAction
+    {
+        return DeleteAction::make()
+            ->schema(fn (?Transaction $record): array => $record?->is_reconciled ? [
+                Checkbox::make('confirm_reconciled')
+                    ->label('This transaction is reconciled against a statement. Delete it anyway.')
+                    ->accepted(),
+            ] : [])
+            ->using(function (Transaction $record, array $data): bool {
+                if ($data['confirm_reconciled'] ?? false) {
+                    $record->withoutReconciliationLock();
+                }
+
+                return (bool) $record->delete();
+            });
     }
 
     public static function getRelations(): array
@@ -562,7 +776,7 @@ class TransactionResource extends Resource
 
         static $cache = [];
 
-        return $cache[$type->value] ??= Category::query()
+        return $cache[auth()->id().':'.$type->value] ??= Category::query()
             ->where('user_id', auth()->id())
             ->where('type', $type->value)
             ->orderBy('name')

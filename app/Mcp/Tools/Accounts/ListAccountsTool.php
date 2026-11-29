@@ -18,6 +18,7 @@ class ListAccountsTool extends Tool
     public function handle(Request $request): Response|ResponseFactory
     {
         $accounts = Account::where('user_id', $request->user()->id)
+            ->with('children')
             ->orderBy('name')
             ->get()
             ->map(fn (Account $account) => [
@@ -28,6 +29,8 @@ class ListAccountsTool extends Tool
                 'formatted_balance' => $account->formatted_balance,
                 'currency' => $account->currency,
                 'is_active' => $account->is_active,
+                'parent_id' => $account->parent_id,
+                'group_balance' => $account->groupBalance(),
             ]);
 
         return Response::structured([
@@ -37,7 +40,7 @@ class ListAccountsTool extends Tool
     }
 
     /**
-     * @return array<string, \Illuminate\Contracts\JsonSchema\JsonSchema>
+     * @return array<string, JsonSchema>
      */
     public function schema(JsonSchema $schema): array
     {

@@ -39,6 +39,9 @@ class GetTransactionTool extends Tool
                 'formatted_amount' => $transaction->formatted_amount,
                 'description' => $transaction->description,
                 'date' => $transaction->date->toDateString(),
+                'posting_date' => $transaction->posting_date?->toDateString(),
+                'original_amount' => $transaction->original_amount,
+                'original_currency' => $transaction->original_currency,
                 'account' => $transaction->account ? [
                     'id' => $transaction->account->id,
                     'name' => $transaction->account->name,
@@ -59,6 +62,20 @@ class GetTransactionTool extends Tool
                     'id' => $transaction->toAccount->id,
                     'name' => $transaction->toAccount->name,
                 ] : null,
+                'refund_of' => $transaction->refundOf ? [
+                    'id' => $transaction->refundOf->id,
+                    'description' => $transaction->refundOf->description,
+                    'amount' => $transaction->refundOf->amount,
+                    'date' => $transaction->refundOf->date->toDateString(),
+                ] : null,
+                'refunds' => $transaction->refunds->map(fn (Transaction $refund): array => [
+                    'id' => $refund->id,
+                    'description' => $refund->description,
+                    'amount' => $refund->amount,
+                    'date' => $refund->date->toDateString(),
+                ])->all(),
+                'refunded_total' => $transaction->refunds->sum('amount'),
+                'statement_id' => $transaction->statement_id,
                 'reference' => $transaction->reference,
                 'notes' => $transaction->notes,
                 'is_reconciled' => $transaction->is_reconciled,
@@ -70,7 +87,7 @@ class GetTransactionTool extends Tool
     }
 
     /**
-     * @return array<string, \Illuminate\Contracts\JsonSchema\JsonSchema>
+     * @return array<string, JsonSchema>
      */
     public function schema(JsonSchema $schema): array
     {

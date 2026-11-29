@@ -10,7 +10,7 @@ use App\Models\User;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
- * @extends \Illuminate\Database\Eloquent\Factories\Factory<\App\Models\Transaction>
+ * @extends Factory<Transaction>
  */
 class TransactionFactory extends Factory
 {
@@ -44,7 +44,7 @@ class TransactionFactory extends Factory
             'to_account_id' => null,
             'reference' => fake()->optional(0.3)->regexify('[A-Z]{3}[0-9]{6}'),
             'notes' => fake()->optional(0.4)->sentence(),
-            'is_reconciled' => fake()->boolean(70),
+            'is_reconciled' => false,
         ];
     }
 

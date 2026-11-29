@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\Accounts;
 
 use App\Enums\AccountType;
+use App\Enums\StatementDateBasis;
 use App\Enums\TransactionType;
 use App\Filament\Resources\Accounts\Pages\CreateAccount;
 use App\Filament\Resources\Accounts\Pages\EditAccount;
@@ -11,6 +12,7 @@ use App\Filament\Resources\Accounts\RelationManagers\TransactionsRelationManager
 use App\Filament\Resources\Accounts\Widgets\NetWorthOverview;
 use App\Models\Account;
 use App\Models\Transaction;
+use Closure;
 use Filament\Actions\Action;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteBulkAction;
@@ -32,6 +34,9 @@ use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Filters\TernaryFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Model;
+use InvalidArgumentException;
 use Livewire\Component;
 
 class AccountResource extends Resource
@@ -178,6 +183,37 @@ class AccountResource extends Resource
                         TextInput::make('account_number')
                             ->maxLength(255),
 
+                        Select::make('parent_id')
+                            ->label('Parent account')
+                            ->helperText('Group this account under another, e.g. a savings Pocket under its main account')
+                            ->options(fn (?Account $record): array => Account::where('user_id', auth()->id())
+                                ->whereNull('parent_id')
+                                ->when($record, fn (Builder $query) => $query->whereKeyNot($record->getKey()))
+                                ->orderBy('name')
+                                ->pluck('name', 'id')
+                                ->all())
+                            ->searchable()
+                            ->rules([
+                                fn (?Account $record, Get $get): Closure => function (string $attribute, mixed $value, Closure $fail) use ($record, $get): void {
+                                    $account = $record ? clone $record : new Account(['user_id' => auth()->id()]);
+                                    $account->type = $get('type') ?? $account->type;
+
+                                    try {
+                                        $account->assertValidParent(filled($value) ? (int) $value : null);
+                                    } catch (InvalidArgumentException $exception) {
+                                        $fail($exception->getMessage());
+                                    }
+                                },
+                            ]),
+
+                        Select::make('statement_date_basis')
+                            ->label('Statement cycle runs on')
+                            ->options(StatementDateBasis::class)
+                            ->default(StatementDateBasis::TransactionDate)
+                            ->required()
+                            ->native(false)
+                            ->helperText('Credit cards often close statements by posting date'),
+
                         ColorPicker::make('color')
                             ->required()
                             ->default('#3b82f6'),
@@ -219,6 +255,19 @@ class AccountResource extends Resource
                     ->formatStateUsing(fn (Account $record) => $record->formatted_balance)
                     ->color(fn (Account $record) => $record->isLiability() ? 'danger' : ($record->balance >= 0 ? 'success' : 'danger')),
 
+                TextColumn::make('group_balance')
+                    ->label('Group total')
+                    ->state(fn (Account $record): ?string => $record->children->isEmpty()
+                        ? null
+                        : $record->currency.' '.number_format($record->groupBalance(), 2))
+                    ->placeholder('—')
+                    ->toggleable(),
+
+                TextColumn::make('parent.name')
+                    ->label('Parent')
+                    ->placeholder('—')
+                    ->toggleable(),
+
                 TextColumn::make('currency')
                     ->badge()
                     ->color('gray'),
@@ -253,12 +302,60 @@ class AccountResource extends Resource
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
-                    DeleteBulkAction::make(),
+                    DeleteBulkAction::make()
+                        ->using(function (DeleteBulkAction $action, Collection $records): void {
+                            [$protected, $deletable] = $records->partition(fn (Account $account): bool => $account->hasReconciledTransactions());
+
+                            $deletable->each->delete();
+
+                            if ($protected->isNotEmpty()) {
+                                Notification::make()
+                                    ->title("Skipped {$protected->count()} account(s) with reconciled transactions")
+                                    ->body($protected->pluck('name')->implode(', '))
+                                    ->warning()
+                                    ->send();
+                            }
+                        }),
                 ]),
             ])
             ->reorderable('sort_order')
             ->defaultSort('sort_order')
-            ->modifyQueryUsing(fn (Builder $query) => $query->where('user_id', auth()->id()));
+            ->modifyQueryUsing(fn (Builder $query) => $query->where('user_id', auth()->id())->with(['children', 'parent']));
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    public static function getGloballySearchableAttributes(): array
+    {
+        return ['name', 'account_number', 'notes'];
+    }
+
+    public static function getGlobalSearchResultTitle(Model $record): string
+    {
+        return $record->name;
+    }
+
+    /**
+     * @param  Account  $record
+     * @return array<string, string>
+     */
+    public static function getGlobalSearchResultDetails(Model $record): array
+    {
+        return array_filter([
+            'Type' => $record->type->getLabel(),
+            'Balance' => $record->formatted_balance,
+            'Parent' => $record->parent?->name,
+        ]);
+    }
+
+    public static function getGlobalSearchEloquentQuery(): Builder
+    {
+        return parent::getGlobalSearchEloquentQuery()
+            ->where('user_id', auth()->id())
+            ->with('parent')
+            ->orderByDesc('is_active')
+            ->orderBy('name');
     }
 
     public static function getRelations(): array

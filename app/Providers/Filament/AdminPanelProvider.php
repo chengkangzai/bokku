@@ -30,6 +30,8 @@ class AdminPanelProvider extends PanelProvider
             ->font('Roboto Mono')
             ->id('admin')
             ->maxContentWidth(Width::Full)
+            ->globalSearchKeyBindings(['command+k', 'ctrl+k'])
+            ->globalSearchFieldKeyBindingSuffix()
             ->path('admin')
             ->login()
             ->passwordReset()

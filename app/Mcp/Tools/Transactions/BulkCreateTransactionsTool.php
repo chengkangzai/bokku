@@ -3,7 +3,9 @@
 namespace App\Mcp\Tools\Transactions;
 
 use App\Services\TransactionCreationService;
+use Carbon\Carbon;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Laravel\Mcp\Request;
@@ -32,6 +34,19 @@ class BulkCreateTransactionsTool extends Tool
 
         $user = $request->user();
 
+        $duplicates = collect($validated['transactions'])
+            ->reject(fn (array $item): bool => $item['allow_duplicate'] ?? false)
+            ->map(fn (array $item): Collection => $this->creationService->possibleDuplicates($user, $item))
+            ->filter(fn (Collection $matches): bool => $matches->isNotEmpty());
+
+        if ($duplicates->isNotEmpty()) {
+            $details = $duplicates
+                ->map(fn (Collection $matches, int $index): string => "Item {$index} may duplicate {$this->creationService->describeDuplicates($matches)}")
+                ->implode('. ');
+
+            return Response::error("{$details}. No transactions were created. Set allow_duplicate: true on items that really are separate.");
+        }
+
         try {
             $created = DB::transaction(function () use ($user, $validated): array {
                 $results = [];
@@ -53,12 +68,37 @@ class BulkCreateTransactionsTool extends Tool
         }
 
         $count = count($created);
+        $warnings = $this->batchTwins($validated['transactions']);
 
         return Response::structured([
-            'message' => "{$count} transaction(s) created successfully.",
+            'message' => "{$count} transaction(s) created successfully.".($warnings === [] ? '' : ' Some items in this batch look identical; see warnings.'),
             'count' => $count,
             'transactions' => $created,
+            'warnings' => $warnings,
         ]);
+    }
+
+    /**
+     * Groups of items in the batch with the same type, accounts, amount and date.
+     *
+     * @param  array<int, array<string, mixed>>  $items
+     * @return array<int, array{indexes: array<int, int>, message: string}>
+     */
+    private function batchTwins(array $items): array
+    {
+        return collect($items)
+            ->map(fn (array $item, int $index): array => ['index' => $index, 'key' => implode('|', [
+                $item['type'], $item['account_id'] ?? '', $item['from_account_id'] ?? '', $item['to_account_id'] ?? '',
+                (int) round($item['amount'] * 100), Carbon::parse($item['date'])->toDateString(),
+            ])])
+            ->groupBy('key')
+            ->filter(fn ($group): bool => $group->count() > 1)
+            ->map(fn ($group): array => [
+                'indexes' => $group->pluck('index')->all(),
+                'message' => 'Items '.$group->pluck('index')->implode(', ').' have the same account, amount and date. Created anyway; check they are separate transactions.',
+            ])
+            ->values()
+            ->all();
     }
 
     /**

@@ -46,14 +46,18 @@ use App\Mcp\Tools\TransactionRules\ListTransactionRulesTool;
 use App\Mcp\Tools\TransactionRules\TestTransactionRuleTool;
 use App\Mcp\Tools\TransactionRules\UpdateTransactionRuleTool;
 use App\Mcp\Tools\Transactions\BulkCreateTransactionsTool;
+use App\Mcp\Tools\Transactions\BulkDeleteTransactionsTool;
 use App\Mcp\Tools\Transactions\BulkReconcileTool;
+use App\Mcp\Tools\Transactions\BulkUpdateTransactionsTool;
 use App\Mcp\Tools\Transactions\ConfirmUploadTool;
 use App\Mcp\Tools\Transactions\CreateTransactionTool;
 use App\Mcp\Tools\Transactions\DeleteAttachmentTool;
+use App\Mcp\Tools\Transactions\DeleteStatementTool;
 use App\Mcp\Tools\Transactions\DeleteTransactionTool;
 use App\Mcp\Tools\Transactions\GetTransactionTool;
 use App\Mcp\Tools\Transactions\ListAttachmentsTool;
 use App\Mcp\Tools\Transactions\ListTransactionsTool;
+use App\Mcp\Tools\Transactions\ReconcileStatementTool;
 use App\Mcp\Tools\Transactions\ReconcileTransactionTool;
 use App\Mcp\Tools\Transactions\RequestUploadUrlTool;
 use App\Mcp\Tools\Transactions\UpdateTransactionTool;
@@ -87,11 +91,28 @@ class BokkuServer extends Server
         ## Accounts
         - List, get, create, update, and delete financial accounts
         - Adjust account balances for reconciliation
+        - get-account with as_of (YYYY-MM-DD) returns the balance at the end of that day
+        - Accounts can have one level of sub-accounts (parent_id), e.g. savings Pockets;
+          each keeps its own balance and the parent shows a group_balance
+        - statement_date_basis (transaction_date or posting_date) decides which date
+          balances-as-of and statements cut off on
 
         ## Transactions
         - List, get, create, update, and delete transactions
         - Support for income, expense, and transfer types
         - Reconcile individual or bulk transactions
+        - list-transactions with account_id matches the account, or either side of a transfer;
+          filter by amount (with optional amount_tolerance) to find a figure from a statement
+        - update-transaction can move a transaction to other accounts, keeping its ID
+        - create-transaction refuses a likely duplicate (same account and amount within 3 days)
+          unless allow_duplicate is true
+        - Transactions can store posting_date, original_amount and original_currency, and
+          refund_of_id links a refund to the original charge
+        - reconcile-statement checks a statement's closing balance against Bokku and, only if
+          it matches, records the statement and reconciles its entries; delete-statement undoes one
+        - Reconciled transactions are locked: type, amount, dates and accounts cannot change and
+          they cannot be deleted unless force is true. Notes, category and tags stay editable
+        - bulk-update and bulk-delete change or remove many transactions at once (all-or-nothing)
         - Upload, list, and delete receipt attachments (supports JPEG, PNG, GIF, WebP, PDF)
 
         ## Categories
@@ -151,9 +172,13 @@ class BokkuServer extends Server
         CreateTransactionTool::class,
         BulkCreateTransactionsTool::class,
         UpdateTransactionTool::class,
+        BulkUpdateTransactionsTool::class,
         DeleteTransactionTool::class,
+        BulkDeleteTransactionsTool::class,
         ReconcileTransactionTool::class,
         BulkReconcileTool::class,
+        ReconcileStatementTool::class,
+        DeleteStatementTool::class,
 
         // Attachment Tools
         ListAttachmentsTool::class,

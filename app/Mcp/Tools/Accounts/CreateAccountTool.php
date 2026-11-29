@@ -6,6 +6,7 @@ use App\Enums\AccountType;
 use App\Models\Account;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Validation\Rule;
+use InvalidArgumentException;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\ResponseFactory;
@@ -25,6 +26,7 @@ class CreateAccountTool extends Tool
             'account_number' => ['nullable', 'string', 'max:255'],
             'notes' => ['nullable', 'string'],
             'is_active' => ['nullable', 'boolean'],
+            'parent_id' => ['nullable', 'integer'],
         ], [
             'name.required' => 'Please provide a name for the account.',
             'type.required' => 'Please specify the account type (bank, cash, credit_card, or loan).',
@@ -34,8 +36,20 @@ class CreateAccountTool extends Tool
 
         $initialBalance = $validated['initial_balance'] ?? 0;
 
+        $account = new Account([
+            'user_id' => $request->user()->id,
+            'type' => $validated['type'],
+        ]);
+
+        try {
+            $account->assertValidParent($validated['parent_id'] ?? null);
+        } catch (InvalidArgumentException $exception) {
+            return Response::error($exception->getMessage());
+        }
+
         $account = Account::create([
             'user_id' => $request->user()->id,
+            'parent_id' => $validated['parent_id'] ?? null,
             'name' => $validated['name'],
             'type' => $validated['type'],
             'currency' => strtoupper($validated['currency']),
@@ -54,6 +68,7 @@ class CreateAccountTool extends Tool
                 'type' => $account->type->value,
                 'balance' => $account->balance,
                 'currency' => $account->currency,
+                'parent_id' => $account->parent_id,
             ],
         ]);
     }
@@ -84,6 +99,8 @@ class CreateAccountTool extends Tool
             'is_active' => $schema->boolean()
                 ->description('Whether the account is active')
                 ->default(true),
+            'parent_id' => $schema->integer()
+                ->description('Make this a sub-account (e.g. a savings Pocket) of this account ID'),
         ];
     }
 }

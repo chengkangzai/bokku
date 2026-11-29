@@ -160,7 +160,7 @@ class TransactionRule extends Model
     protected function setAccountAction(array $action, Transaction $transaction): void
     {
         $accountId = $action['account_id'] ?? null;
-        if ($accountId && Account::where('id', $accountId)->where('user_id', $transaction->user_id)->exists()) {
+        if ($accountId && ! $transaction->is_reconciled && Account::where('id', $accountId)->where('user_id', $transaction->user_id)->exists()) {
             $transaction->account_id = $accountId;
             $transaction->saveQuietly();
         }

@@ -2,6 +2,7 @@
 
 namespace App\Mcp\Tools\Transactions;
 
+use App\Exceptions\ReconciledTransactionLocked;
 use App\Models\Transaction;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
@@ -19,6 +20,7 @@ class DeleteTransactionTool extends Tool
     {
         $validated = $request->validate([
             'id' => ['required', 'integer'],
+            'force' => ['nullable', 'boolean'],
         ], [
             'id.required' => 'Please specify the transaction ID to delete.',
         ]);
@@ -31,7 +33,15 @@ class DeleteTransactionTool extends Tool
         }
 
         $transactionDescription = $transaction->description;
-        $transaction->delete();
+        if ($validated['force'] ?? false) {
+            $transaction->withoutReconciliationLock();
+        }
+
+        try {
+            $transaction->delete();
+        } catch (ReconciledTransactionLocked $exception) {
+            return Response::error($exception->getMessage());
+        }
 
         return Response::structured([
             'message' => "Transaction '{$transactionDescription}' deleted successfully.",
@@ -40,7 +50,7 @@ class DeleteTransactionTool extends Tool
     }
 
     /**
-     * @return array<string, \Illuminate\Contracts\JsonSchema\JsonSchema>
+     * @return array<string, JsonSchema>
      */
     public function schema(JsonSchema $schema): array
     {
@@ -48,6 +58,8 @@ class DeleteTransactionTool extends Tool
             'id' => $schema->integer()
                 ->description('The transaction ID to delete')
                 ->required(),
+            'force' => $schema->boolean()
+                ->description('Required to delete a reconciled transaction'),
         ];
     }
 }

@@ -8,6 +8,8 @@ use App\Models\Category;
 use App\Models\Payee;
 use App\Models\Transaction;
 use App\Models\User;
+use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Validation\Rule;
 use InvalidArgumentException;
 
@@ -23,6 +25,9 @@ class TransactionCreationService
             "{$prefix}amount" => ['required', 'numeric', 'min:0.01'],
             "{$prefix}description" => ['required', 'string', 'max:255'],
             "{$prefix}date" => ['required', 'date'],
+            "{$prefix}posting_date" => ['nullable', 'date'],
+            "{$prefix}original_amount" => ['nullable', 'numeric', 'min:0'],
+            "{$prefix}original_currency" => ['nullable', 'string', 'size:3'],
             "{$prefix}account_id" => ['nullable', 'integer'],
             "{$prefix}from_account_id" => ['nullable', 'integer'],
             "{$prefix}to_account_id" => ['nullable', 'integer'],
@@ -33,6 +38,8 @@ class TransactionCreationService
             "{$prefix}is_reconciled" => ['nullable', 'boolean'],
             "{$prefix}tags" => ['nullable', 'array'],
             "{$prefix}tags.*" => ['string', 'max:255'],
+            "{$prefix}allow_duplicate" => ['nullable', 'boolean'],
+            "{$prefix}refund_of_id" => ['nullable', 'integer'],
         ];
     }
 
@@ -51,6 +58,7 @@ class TransactionCreationService
 
         $this->assertOwnsCategory($user, $data['category_id'] ?? null);
         $this->assertOwnsPayee($user, $data['payee_id'] ?? null);
+        $this->assertValidRefundTarget($user, $data['refund_of_id'] ?? null);
 
         $transaction = Transaction::create([
             'user_id' => $user->id,
@@ -58,11 +66,15 @@ class TransactionCreationService
             'amount' => $data['amount'],
             'description' => $data['description'],
             'date' => $data['date'],
+            'posting_date' => $data['posting_date'] ?? null,
+            'original_amount' => $data['original_amount'] ?? null,
+            'original_currency' => isset($data['original_currency']) ? strtoupper($data['original_currency']) : null,
             'category_id' => $data['category_id'] ?? null,
             'payee_id' => $data['payee_id'] ?? null,
             'reference' => $data['reference'] ?? null,
             'notes' => $data['notes'] ?? null,
             'is_reconciled' => $data['is_reconciled'] ?? false,
+            'refund_of_id' => $data['refund_of_id'] ?? null,
             ...$accountIds,
         ]);
 
@@ -71,6 +83,59 @@ class TransactionCreationService
         }
 
         return $transaction;
+    }
+
+    /**
+     * Existing transactions that look like the same entry: same amount on the same
+     * account (or the same pair of accounts for a transfer) within 3 days. A refund
+     * is never a duplicate of the charge it reverses.
+     *
+     * @param  array<string, mixed>  $data
+     * @return Collection<int, Transaction>
+     */
+    public function possibleDuplicates(User $user, array $data): Collection
+    {
+        $accountIds = array_values(array_filter(
+            ($data['type'] ?? null) === TransactionType::Transfer->value
+                ? [$data['from_account_id'] ?? null, $data['to_account_id'] ?? null]
+                : [$data['account_id'] ?? null]
+        ));
+
+        if ($accountIds === [] || ! isset($data['amount'], $data['date'])) {
+            return new Collection;
+        }
+
+        $date = Carbon::parse($data['date']);
+
+        return Transaction::where('user_id', $user->id)
+            ->where('amount', (int) round($data['amount'] * 100))
+            ->whereBetween('date', [$date->copy()->subDays(3)->startOfDay(), $date->copy()->addDays(3)->endOfDay()])
+            ->where(function ($query) use ($accountIds) {
+                foreach ($accountIds as $accountId) {
+                    $query->where(fn ($match) => $match->where('account_id', $accountId)
+                        ->orWhere('from_account_id', $accountId)
+                        ->orWhere('to_account_id', $accountId));
+                }
+            })
+            ->when($data['refund_of_id'] ?? null, fn ($query, int $refundOfId) => $query->whereKeyNot($refundOfId))
+            ->orderBy('date')
+            ->get();
+    }
+
+    /**
+     * @param  Collection<int, Transaction>  $duplicates
+     */
+    public function describeDuplicates(Collection $duplicates): string
+    {
+        return $duplicates
+            ->map(fn (Transaction $transaction): string => sprintf(
+                '#%d %s %s "%s"',
+                $transaction->id,
+                $transaction->date->toDateString(),
+                number_format($transaction->amount, 2),
+                $transaction->description,
+            ))
+            ->implode('; ');
     }
 
     /**
@@ -85,6 +150,9 @@ class TransactionCreationService
             'formatted_amount' => $transaction->formatted_amount,
             'description' => $transaction->description,
             'date' => $transaction->date->toDateString(),
+            'posting_date' => $transaction->posting_date?->toDateString(),
+            'original_amount' => $transaction->original_amount,
+            'original_currency' => $transaction->original_currency,
             'is_reconciled' => $transaction->is_reconciled,
             'tags' => $transaction->getUserTags()->pluck('name')->toArray(),
         ];
@@ -141,7 +209,7 @@ class TransactionCreationService
         ];
     }
 
-    private function assertOwnsCategory(User $user, ?int $categoryId): void
+    public function assertOwnsCategory(User $user, ?int $categoryId): void
     {
         if ($categoryId === null) {
             return;
@@ -152,7 +220,25 @@ class TransactionCreationService
         }
     }
 
-    private function assertOwnsPayee(User $user, ?int $payeeId): void
+    /**
+     * @throws InvalidArgumentException
+     */
+    public function assertValidRefundTarget(User $user, ?int $refundOfId, ?int $transactionId = null): void
+    {
+        if ($refundOfId === null) {
+            return;
+        }
+
+        if ($refundOfId === $transactionId) {
+            throw new InvalidArgumentException('A transaction cannot be a refund of itself.');
+        }
+
+        if (! Transaction::where('user_id', $user->id)->whereKey($refundOfId)->exists()) {
+            throw new InvalidArgumentException('The original transaction (refund_of_id) was not found or access denied.');
+        }
+    }
+
+    public function assertOwnsPayee(User $user, ?int $payeeId): void
     {
         if ($payeeId === null) {
             return;

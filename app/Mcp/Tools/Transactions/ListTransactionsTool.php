@@ -27,6 +27,8 @@ class ListTransactionsTool extends Tool
             'to_date' => ['nullable', 'date'],
             'is_reconciled' => ['nullable', 'boolean'],
             'search' => ['nullable', 'string', 'max:100'],
+            'amount' => ['nullable', 'numeric', 'min:0'],
+            'amount_tolerance' => ['nullable', 'numeric', 'min:0'],
             'tags' => ['nullable', 'array'],
             'tags.*' => ['string'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
@@ -34,12 +36,15 @@ class ListTransactionsTool extends Tool
         ]);
 
         $query = Transaction::where('user_id', $request->user()->id)
-            ->with(['account', 'category', 'tags'])
+            ->with(['account', 'fromAccount', 'toAccount', 'category', 'payee', 'tags'])
             ->orderByDesc('date')
             ->orderByDesc('id');
 
         if (isset($validated['account_id'])) {
-            $query->where('account_id', $validated['account_id']);
+            $accountId = $validated['account_id'];
+            $query->where(fn ($q) => $q->where('account_id', $accountId)
+                ->orWhere('from_account_id', $accountId)
+                ->orWhere('to_account_id', $accountId));
         }
 
         if (isset($validated['category_id'])) {
@@ -71,6 +76,12 @@ class ListTransactionsTool extends Tool
             });
         }
 
+        if (isset($validated['amount'])) {
+            $cents = (int) round($validated['amount'] * 100);
+            $toleranceCents = (int) round(($validated['amount_tolerance'] ?? 0) * 100);
+            $query->whereBetween('amount', [$cents - $toleranceCents, $cents + $toleranceCents]);
+        }
+
         if (isset($validated['tags'])) {
             $query->withAnyUserTags($validated['tags'], $request->user()->id);
         }
@@ -88,8 +99,13 @@ class ListTransactionsTool extends Tool
                 'formatted_amount' => $transaction->formatted_amount,
                 'description' => $transaction->description,
                 'date' => $transaction->date->toDateString(),
+                'posting_date' => $transaction->posting_date?->toDateString(),
                 'account' => $transaction->account?->name,
+                'from_account' => $transaction->fromAccount?->name,
+                'to_account' => $transaction->toAccount?->name,
                 'category' => $transaction->category?->name,
+                'payee' => $transaction->payee?->name,
+                'notes' => $transaction->notes,
                 'is_reconciled' => $transaction->is_reconciled,
                 'tags' => $transaction->getUserTags()->pluck('name')->toArray(),
             ])->toArray(),
@@ -103,13 +119,13 @@ class ListTransactionsTool extends Tool
     }
 
     /**
-     * @return array<string, \Illuminate\Contracts\JsonSchema\JsonSchema>
+     * @return array<string, JsonSchema>
      */
     public function schema(JsonSchema $schema): array
     {
         return [
             'account_id' => $schema->integer()
-                ->description('Filter by account ID'),
+                ->description('Filter by account ID (matches the account, or the source or destination of a transfer)'),
             'category_id' => $schema->integer()
                 ->description('Filter by category ID'),
             'type' => $schema->string()
@@ -123,6 +139,10 @@ class ListTransactionsTool extends Tool
                 ->description('Filter by reconciliation status'),
             'search' => $schema->string()
                 ->description('Search in description, notes, and reference'),
+            'amount' => $schema->number()
+                ->description('Filter by amount in decimal format (e.g., 2342 or 23.42)'),
+            'amount_tolerance' => $schema->number()
+                ->description('Match amounts within ± this value of amount (e.g., 0.50)'),
             'tags' => $schema->array()
                 ->description('Filter by any of these tag names (OR logic)'),
             'per_page' => $schema->integer()

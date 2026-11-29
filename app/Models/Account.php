@@ -4,12 +4,15 @@ namespace App\Models;
 
 use App\Casts\MoneyCast;
 use App\Enums\AccountType;
+use App\Enums\StatementDateBasis;
 use App\Enums\TransactionType;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use InvalidArgumentException;
 
 class Account extends Model
 {
@@ -17,6 +20,7 @@ class Account extends Model
 
     protected $fillable = [
         'user_id',
+        'parent_id',
         'name',
         'type',
         'icon',
@@ -24,6 +28,7 @@ class Account extends Model
         'balance',
         'initial_balance',
         'currency',
+        'statement_date_basis',
         'account_number',
         'notes',
         'is_active',
@@ -33,6 +38,7 @@ class Account extends Model
 
     protected $casts = [
         'type' => AccountType::class,
+        'statement_date_basis' => StatementDateBasis::class,
         'balance' => MoneyCast::class,
         'initial_balance' => MoneyCast::class,
         'is_active' => 'boolean',
@@ -42,6 +48,55 @@ class Account extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function parent(): BelongsTo
+    {
+        return $this->belongsTo(Account::class, 'parent_id');
+    }
+
+    public function children(): HasMany
+    {
+        return $this->hasMany(Account::class, 'parent_id');
+    }
+
+    /**
+     * The account's own balance plus its sub-accounts' balances.
+     */
+    public function groupBalance(): float
+    {
+        return round($this->balance + $this->children->sum('balance'), 2);
+    }
+
+    /**
+     * Check that $parentId can be this account's parent: owned by the same user,
+     * one level deep only, and on the same asset/liability side.
+     *
+     * @throws InvalidArgumentException
+     */
+    public function assertValidParent(?int $parentId): void
+    {
+        if ($parentId === null) {
+            return;
+        }
+
+        if ($this->exists && $parentId === $this->id) {
+            throw new InvalidArgumentException('An account cannot be its own parent.');
+        }
+
+        $parent = Account::where('user_id', $this->user_id)->find($parentId);
+
+        if (! $parent) {
+            throw new InvalidArgumentException('Parent account not found or access denied.');
+        }
+
+        if ($parent->parent_id !== null || ($this->exists && $this->children()->exists())) {
+            throw new InvalidArgumentException('Sub-accounts can only be one level deep.');
+        }
+
+        if ($parent->isLiability() !== $this->isLiability()) {
+            throw new InvalidArgumentException('A sub-account must be on the same side (asset or liability) as its parent.');
+        }
     }
 
     public function transactions(): HasMany
@@ -59,6 +114,34 @@ class Account extends Model
         return $this->hasMany(Transaction::class, 'to_account_id');
     }
 
+    public function statements(): HasMany
+    {
+        return $this->hasMany(Statement::class);
+    }
+
+    /**
+     * How a transaction moves this account's stored balance, in cents.
+     */
+    public function effectInCents(Transaction $transaction): int
+    {
+        $amount = (int) $transaction->getRawOriginal('amount');
+
+        $effect = match (true) {
+            $transaction->type === TransactionType::Transfer && $transaction->to_account_id === $this->id => $amount,
+            $transaction->type === TransactionType::Transfer && $transaction->from_account_id === $this->id => -$amount,
+            $transaction->type === TransactionType::Income && $transaction->account_id === $this->id => $amount,
+            $transaction->type === TransactionType::Expense && $transaction->account_id === $this->id => -$amount,
+            default => 0,
+        };
+
+        return $this->isLiability() ? -$effect : $effect;
+    }
+
+    public function hasReconciledTransactions(): bool
+    {
+        return $this->allTransactions()->where('is_reconciled', true)->exists();
+    }
+
     public function allTransactions()
     {
         return Transaction::query()
@@ -71,21 +154,30 @@ class Account extends Model
 
     public function updateBalance(): void
     {
-        $income = $this->transactions()
-            ->where('type', TransactionType::Income)
-            ->sum('amount');
+        $this->balance = $this->balanceAsOf();
+        $this->save();
+    }
 
-        $expenses = $this->transactions()
-            ->where('type', TransactionType::Expense)
-            ->sum('amount');
+    /**
+     * Replay the account's transactions on top of initial_balance, optionally only
+     * those dated on or before $date. Liabilities store a positive outstanding
+     * amount, so payments in reduce it and charges increase it.
+     *
+     * The date basis defaults to the account's statement_date_basis; under the
+     * posting basis an entry without a posting_date counts on its transaction date.
+     */
+    public function balanceAsOf(?CarbonInterface $date = null, ?StatementDateBasis $basis = null): float
+    {
+        $basis ??= $this->statement_date_basis ?? StatementDateBasis::TransactionDate;
 
-        $transfersOut = $this->transfersFrom()
-            ->where('type', TransactionType::Transfer)
-            ->sum('amount');
+        $upTo = fn (HasMany $relation): HasMany => $date
+            ? $relation->whereRaw($basis->column().' <= ?', [$date->toDateString()])
+            : $relation;
 
-        $transfersIn = $this->transfersTo()
-            ->where('type', TransactionType::Transfer)
-            ->sum('amount');
+        $income = $upTo($this->transactions())->where('type', TransactionType::Income)->sum('amount');
+        $expenses = $upTo($this->transactions())->where('type', TransactionType::Expense)->sum('amount');
+        $transfersOut = $upTo($this->transfersFrom())->where('type', TransactionType::Transfer)->sum('amount');
+        $transfersIn = $upTo($this->transfersTo())->where('type', TransactionType::Transfer)->sum('amount');
 
         $netChange = $income - $expenses - $transfersOut + $transfersIn;
 
@@ -93,10 +185,7 @@ class Account extends Model
             $netChange = -$netChange;
         }
 
-        // The cast will handle conversion to/from cents. Liabilities store a positive
-        // outstanding amount, so payments in reduce it and charges increase it.
-        $this->balance = ($this->getRawOriginal('initial_balance') + $netChange) / 100;
-        $this->save();
+        return ($this->getRawOriginal('initial_balance') + $netChange) / 100;
     }
 
     protected function formattedBalance(): Attribute
