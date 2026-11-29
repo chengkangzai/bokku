@@ -24,26 +24,26 @@ class FinancialOverviewResource extends Resource
         $accounts = Account::where('user_id', $userId)->get();
         $categories = Category::where('user_id', $userId)->get();
 
-        $totalBalance = $accounts->sum('balance');
+        $totalBalance = $accounts->sum(fn (Account $account): float => $account->isLiability() ? -$account->balance : $account->balance);
         $accountCount = $accounts->count();
 
         $thisMonthIncome = Transaction::where('user_id', $userId)
             ->where('type', 'income')
             ->whereMonth('date', now()->month)
             ->whereYear('date', now()->year)
-            ->sum('amount');
+            ->sum('amount') / 100;
 
         $thisMonthExpenses = Transaction::where('user_id', $userId)
             ->where('type', 'expense')
             ->whereMonth('date', now()->month)
             ->whereYear('date', now()->year)
-            ->sum('amount');
+            ->sum('amount') / 100;
 
         $lastMonthExpenses = Transaction::where('user_id', $userId)
             ->where('type', 'expense')
             ->whereMonth('date', now()->subMonth()->month)
             ->whereYear('date', now()->subMonth()->year)
-            ->sum('amount');
+            ->sum('amount') / 100;
 
         $monthOverMonthChange = $lastMonthExpenses > 0
             ? round((($thisMonthExpenses - $lastMonthExpenses) / $lastMonthExpenses) * 100, 1)

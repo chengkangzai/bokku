@@ -570,3 +570,47 @@ describe('RecurringTransactionResource Bulk Actions', function () {
         }
     });
 });
+
+describe('RecurringTransactionResource coverage gaps', function () {
+    it('warns and creates nothing when running a schedule that is not due', function () {
+        $recurring = RecurringTransaction::factory()->upcoming()->create([
+            'user_id' => $this->user->id,
+            'account_id' => $this->account->id,
+            'category_id' => $this->expenseCategory->id,
+        ]);
+        $nextDate = $recurring->next_date->toDateString();
+
+        livewire(ListRecurringTransactions::class)
+            ->callTableAction('process', $recurring)
+            ->assertNotified('Transaction Not Due');
+
+        expect(Transaction::where('recurring_transaction_id', $recurring->id)->exists())->toBeFalse()
+            ->and($recurring->fresh()->next_date->toDateString())->toBe($nextDate);
+    });
+
+    it('starts today and uses the start date as the first occurrence when both dates are cleared', function () {
+        $this->travelTo(now()->setDate(2026, 11, 15)->setTime(12, 0));
+
+        livewire(CreateRecurringTransaction::class)
+            ->fillForm([
+                'type' => 'expense',
+                'amount' => 30,
+                'description' => 'Phone plan',
+                'account_id' => $this->account->id,
+                'category_id' => $this->expenseCategory->id,
+                'frequency' => 'monthly',
+                'interval' => 1,
+                'day_of_month' => 15,
+                'start_date' => null,
+                'next_date' => null,
+            ])
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        $recurring = RecurringTransaction::where('description', 'Phone plan')->sole();
+
+        expect($recurring->user_id)->toBe($this->user->id)
+            ->and($recurring->start_date->toDateString())->toBe('2026-11-15')
+            ->and($recurring->next_date->toDateString())->toBe('2026-11-15');
+    });
+});

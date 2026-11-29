@@ -83,7 +83,7 @@ class RecurringTransaction extends Model
             return false;
         }
 
-        if ($this->end_date && $this->end_date->isPast()) {
+        if ($this->end_date && $this->end_date->lt(today())) {
             return false;
         }
 
@@ -301,7 +301,7 @@ class RecurringTransaction extends Model
     public function scopeUpcoming($query, $days = 7)
     {
         return $query->active()
-            ->whereBetween('next_date', [now(), now()->addDays($days)])
+            ->whereDate('next_date', '<=', now()->addDays($days))
             ->where(function ($q) {
                 $q->whereNull('end_date')
                     ->orWhereDate('end_date', '>=', now());

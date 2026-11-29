@@ -105,3 +105,23 @@ it('groups family arrangement accounts separately', function () {
         ->assertSee('Due from Mum')
         ->assertSee('Axia HP');
 });
+
+it('navigates months with the pager but never past the current month', function () {
+    livewire(BalanceSheet::class)
+        ->assertSet('month', now()->format('Y-m'))
+        ->call('previousMonth')
+        ->assertSet('month', now()->subMonthNoOverflow()->format('Y-m'))
+        ->call('nextMonth')
+        ->assertSet('month', now()->format('Y-m'))
+        ->call('nextMonth')
+        ->assertSet('month', now()->format('Y-m'));
+});
+
+it('falls back to the current month when the month is not a valid date', function () {
+    livewire(BalanceSheet::class)
+        ->set('month', 'not-a-month')
+        ->assertSuccessful()
+        ->assertSee(now()->format('M Y'))
+        ->call('previousMonth')
+        ->assertSet('month', now()->subMonthNoOverflow()->format('Y-m'));
+});

@@ -7,10 +7,11 @@ use App\Models\Account;
 use App\Models\PendingUpload;
 use App\Models\Transaction;
 use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\FakesS3Storage;
 
-uses(\Illuminate\Foundation\Testing\RefreshDatabase::class);
+uses(RefreshDatabase::class);
 uses(FakesS3Storage::class);
 
 // Minimal valid 1x1 PNG image (base64)
@@ -365,5 +366,48 @@ describe('CleanupPendingUploadsCommand', function () {
         $this->artisan('uploads:cleanup-pending')
             ->assertSuccessful()
             ->expectsOutput('No expired pending uploads found.');
+    });
+});
+
+describe('ConfirmUploadTool edge cases', function () {
+    it('deletes the stored file when the token has expired', function () {
+        $pendingUpload = PendingUpload::create([
+            'user_id' => $this->user->id,
+            'transaction_id' => $this->transaction->id,
+            'upload_token' => str_repeat('e', 64),
+            'storage_key' => 'pending-uploads/1/expired.png',
+            'original_filename' => 'expired.png',
+            'mime_type' => 'image/png',
+            'expected_size' => 1024,
+            'expires_at' => now()->subMinute(),
+        ]);
+        Storage::disk('s3')->put($pendingUpload->storage_key, $this->validPngContent);
+
+        BokkuServer::actingAs($this->user)->tool(ConfirmUploadTool::class, [
+            'upload_token' => $pendingUpload->upload_token,
+        ])->assertHasErrors(['Upload token has expired. Please request a new upload URL.']);
+
+        expect(Storage::disk('s3')->exists('pending-uploads/1/expired.png'))->toBeFalse()
+            ->and(PendingUpload::count())->toBe(0);
+    });
+
+    it('keeps the original file when an image cannot be converted to WebP', function () {
+        $pendingUpload = PendingUpload::create([
+            'user_id' => $this->user->id,
+            'transaction_id' => $this->transaction->id,
+            'upload_token' => str_repeat('f', 64),
+            'storage_key' => 'pending-uploads/1/broken.png',
+            'original_filename' => 'broken.png',
+            'mime_type' => 'image/png',
+            'expected_size' => 1024,
+            'expires_at' => now()->addMinutes(15),
+        ]);
+        Storage::disk('s3')->put($pendingUpload->storage_key, 'this is not an image');
+
+        BokkuServer::actingAs($this->user)->tool(ConfirmUploadTool::class, [
+            'upload_token' => $pendingUpload->upload_token,
+        ])->assertOk()->assertSee('broken.png');
+
+        expect($this->transaction->getMedia('receipts')->first()->file_name)->toBe('broken.png');
     });
 });

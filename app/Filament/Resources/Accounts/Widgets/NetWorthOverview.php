@@ -60,10 +60,6 @@ class NetWorthOverview extends BaseWidget
     {
         $values = array_values($history);
 
-        if (count($values) < 2) {
-            return 0.0;
-        }
-
         return $values[count($values) - 1] - $values[count($values) - 2];
     }
 
@@ -73,10 +69,6 @@ class NetWorthOverview extends BaseWidget
     protected function describeChange(array $history): string
     {
         $values = array_values($history);
-
-        if (count($values) < 2) {
-            return 'No prior data';
-        }
 
         $change = $this->changeAmount($history);
         $previous = $values[count($values) - 2];

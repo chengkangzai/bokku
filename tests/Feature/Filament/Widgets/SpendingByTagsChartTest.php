@@ -81,3 +81,36 @@ it('only shows transactions for authenticated user', function () {
         ->assertSee('user-tag')
         ->assertDontSee('other-tag');
 });
+
+it('draws an empty chart when no tagged spending falls in the chosen dates', function () {
+    $category = Category::factory()->expense()->create(['user_id' => $this->user->id]);
+    $transaction = Transaction::factory()->expense()->create([
+        'user_id' => $this->user->id,
+        'category_id' => $category->id,
+        'date' => now(),
+    ]);
+    $transaction->attachTag('holiday', 'user_'.$this->user->id);
+
+    livewire(SpendingByTagsChart::class, [
+        'filters' => [
+            'start_date' => now()->subYears(2)->startOfMonth()->toDateString(),
+            'end_date' => now()->subYears(2)->endOfMonth()->toDateString(),
+        ],
+    ])
+        ->assertSuccessful()
+        ->assertDontSee('holiday');
+});
+
+it('labels each slice with the plain tag name', function () {
+    $category = Category::factory()->expense()->create(['user_id' => $this->user->id]);
+    $transaction = Transaction::factory()->expense()->create([
+        'user_id' => $this->user->id,
+        'category_id' => $category->id,
+        'date' => now(),
+    ]);
+    $transaction->attachTag('groceries', 'user_'.$this->user->id);
+
+    $data = (fn () => $this->getData())->call(livewire(SpendingByTagsChart::class)->instance());
+
+    expect($data['labels'])->toBe(['groceries']);
+});

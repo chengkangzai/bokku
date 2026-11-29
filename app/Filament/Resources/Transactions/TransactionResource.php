@@ -110,7 +110,7 @@ class TransactionResource extends Resource
                                             return null;
                                         }
 
-                                        $account = Account::find($accountId);
+                                        $account = Account::where('user_id', auth()->id())->find($accountId);
 
                                         if (! $account) {
                                             return null;
@@ -189,7 +189,7 @@ class TransactionResource extends Resource
                                             return null;
                                         }
 
-                                        $category = Category::find($categoryId);
+                                        $category = Category::where('user_id', auth()->id())->find($categoryId);
 
                                         if (! $category) {
                                             return null;
@@ -244,7 +244,7 @@ class TransactionResource extends Resource
                                             return;
                                         }
 
-                                        $payee = Payee::find($state);
+                                        $payee = Payee::where('user_id', auth()->id())->find($state);
 
                                         if ($payee && $payee->default_category_id) {
                                             $set('category_id', $payee->default_category_id);
@@ -774,14 +774,22 @@ class TransactionResource extends Resource
             return [];
         }
 
-        static $cache = [];
+        return static::userCategoryOptions(auth()->id(), $type);
+    }
 
-        return $cache[auth()->id().':'.$type->value] ??= Category::query()
-            ->where('user_id', auth()->id())
+    /**
+     * Memoized for the current request only, so new categories show up on the next one.
+     *
+     * @return array<int, string>
+     */
+    protected static function userCategoryOptions(?int $userId, TransactionType $type): array
+    {
+        return once(fn (): array => Category::query()
+            ->where('user_id', $userId)
             ->where('type', $type->value)
             ->orderBy('name')
             ->pluck('name', 'id')
-            ->all();
+            ->all());
     }
 
     /**

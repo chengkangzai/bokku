@@ -7,7 +7,9 @@ use App\Models\Transaction;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Filament\Widgets\TableWidget;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Spatie\Tags\Tag;
 
 class SpendingByTagsTable extends TableWidget
 {
@@ -54,7 +56,7 @@ class SpendingByTagsTable extends TableWidget
             ->paginated(false);
     }
 
-    public function getTableRecords(): \Illuminate\Support\Collection
+    public function getTableRecords(): Collection
     {
         $startDate = now()->startOfMonth();
         $endDate = now()->endOfMonth();
@@ -81,6 +83,9 @@ class SpendingByTagsTable extends TableWidget
             ->orderByDesc('total')
             ->limit(10)
             ->get();
+
+        $names = Tag::findMany($data->pluck('id'))->pluck('name', 'id');
+        $data->each(fn ($item) => $item->name = $names[$item->id] ?? $item->name);
 
         $totalAmount = $data->sum('total');
 

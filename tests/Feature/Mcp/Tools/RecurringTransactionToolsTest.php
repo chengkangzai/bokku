@@ -13,8 +13,10 @@ use App\Mcp\Tools\RecurringTransactions\UpdateRecurringTransactionTool;
 use App\Models\Account;
 use App\Models\Category;
 use App\Models\RecurringTransaction;
+use App\Models\Transaction;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Log;
 
 uses(RefreshDatabase::class);
 
@@ -669,4 +671,222 @@ describe('recurring schedule edge cases', function () {
             'account_id' => $destination->id,
         ])->assertOk()->assertSee('Savings Transfer');
     });
+});
+
+describe('ListRecurringTransactionsTool filters', function () {
+    beforeEach(function () {
+        $this->travelTo(now()->setDate(2026, 11, 15)->setTime(12, 0));
+
+        $this->salary = RecurringTransaction::factory()->income()->monthly()->withDescription('Salary')->create([
+            'user_id' => $this->user->id,
+            'account_id' => $this->account->id,
+            'category_id' => null,
+            'next_date' => '2026-11-25',
+        ]);
+        $this->rent = RecurringTransaction::factory()->expense()->monthly()->withDescription('Rent')->create([
+            'user_id' => $this->user->id,
+            'account_id' => $this->account->id,
+            'category_id' => $this->category->id,
+            'next_date' => '2026-12-30',
+        ]);
+        $this->paused = RecurringTransaction::factory()->expense()->monthly()->inactive()->withDescription('Old Netflix')->create([
+            'user_id' => $this->user->id,
+            'account_id' => $this->account->id,
+            'category_id' => null,
+            'next_date' => '2026-11-20',
+        ]);
+    });
+
+    function listedDescriptions(User $user, array $filters): array
+    {
+        $descriptions = [];
+
+        BokkuServer::actingAs($user)
+            ->tool(ListRecurringTransactionsTool::class, $filters)
+            ->assertOk()
+            ->assertStructuredContent(function ($json) use (&$descriptions) {
+                $descriptions = collect($json->toArray()['recurring_transactions'] ?? [])->pluck('description')->sort()->values()->all();
+                $json->etc();
+            });
+
+        return $descriptions;
+    }
+
+    it('filters by active status', function () {
+        expect(listedDescriptions($this->user, ['is_active' => false]))->toBe(['Old Netflix'])
+            ->and(listedDescriptions($this->user, ['is_active' => true]))->toBe(['Rent', 'Salary']);
+    });
+
+    it('filters by type', function () {
+        expect(listedDescriptions($this->user, ['type' => 'income']))->toBe(['Salary']);
+    });
+
+    it('filters by category', function () {
+        expect(listedDescriptions($this->user, ['category_id' => $this->category->id]))->toBe(['Rent']);
+    });
+
+    it('filters to active schedules in the next N days', function () {
+        expect(listedDescriptions($this->user, ['upcoming_days' => 14]))->toBe(['Salary']);
+    });
+});
+
+describe('recurring tools reject records they cannot see', function () {
+    it('returns not found for another users schedule', function (string $tool) {
+        $otherAccount = Account::factory()->create(['user_id' => $this->otherUser->id]);
+        $othersSchedule = RecurringTransaction::factory()->create([
+            'user_id' => $this->otherUser->id,
+            'account_id' => $otherAccount->id,
+            'category_id' => null,
+        ]);
+        $nextDate = $othersSchedule->next_date->toDateString();
+
+        BokkuServer::actingAs($this->user)
+            ->tool($tool, ['id' => $othersSchedule->id])
+            ->assertHasErrors(['Recurring transaction not found or access denied.']);
+
+        $fresh = $othersSchedule->fresh();
+        expect($fresh->is_active)->toBe($othersSchedule->is_active)
+            ->and($fresh->next_date->toDateString())->toBe($nextDate);
+    })->with([
+        'pause' => PauseRecurringTransactionTool::class,
+        'resume' => ResumeRecurringTransactionTool::class,
+        'skip' => SkipRecurringTransactionTool::class,
+    ]);
+
+    it('errors when resuming a schedule that is already active', function () {
+        $recurring = RecurringTransaction::factory()->withDescription('Spotify')->create([
+            'user_id' => $this->user->id,
+            'account_id' => $this->account->id,
+            'category_id' => null,
+            'is_active' => true,
+        ]);
+
+        BokkuServer::actingAs($this->user)
+            ->tool(ResumeRecurringTransactionTool::class, ['id' => $recurring->id])
+            ->assertHasErrors(["Recurring transaction 'Spotify' is already active."]);
+    });
+});
+
+describe('ProcessDueRecurringTransactionsTool failures', function () {
+    it('reports a schedule that throws, logs it and still processes the rest', function () {
+        Log::spy();
+
+        $broken = RecurringTransaction::factory()->due()->expense()->withDescription('Broken bill')->create([
+            'user_id' => $this->user->id,
+            'account_id' => $this->account->id,
+            'category_id' => null,
+        ]);
+        $healthy = RecurringTransaction::factory()->due()->expense()->withDescription('Healthy bill')->create([
+            'user_id' => $this->user->id,
+            'account_id' => $this->account->id,
+            'category_id' => null,
+        ]);
+
+        Transaction::creating(function ($transaction): void {
+            if ($transaction->description === 'Broken bill') {
+                throw new RuntimeException('Database said no');
+            }
+        });
+
+        BokkuServer::actingAs($this->user)
+            ->tool(ProcessDueRecurringTransactionsTool::class)
+            ->assertOk()
+            ->assertStructuredContent(fn ($json) => $json
+                ->where('processed_count', 1)
+                ->where('processed.0.recurring_transaction_id', $healthy->id)
+                ->where('failed', [[
+                    'recurring_transaction_id' => $broken->id,
+                    'description' => 'Broken bill',
+                    'error' => 'Database said no',
+                ]])
+                ->etc());
+
+        Log::shouldHaveReceived('error')
+            ->withArgs(fn (string $message, array $context): bool => $message === 'Failed to process recurring transaction via MCP'
+                && $context['recurring_id'] === $broken->id)
+            ->once();
+    });
+
+    it('processes the final occurrence of a schedule that ends today', function () {
+        $this->travelTo(now()->setDate(2026, 11, 15)->setTime(12, 0));
+
+        $recurring = RecurringTransaction::factory()->expense()->monthly()->create([
+            'user_id' => $this->user->id,
+            'account_id' => $this->account->id,
+            'category_id' => null,
+            'next_date' => '2026-11-15',
+            'end_date' => '2026-11-15',
+            'is_active' => true,
+        ]);
+
+        BokkuServer::actingAs($this->user)
+            ->tool(ProcessDueRecurringTransactionsTool::class)
+            ->assertOk()
+            ->assertStructuredContent(fn ($json) => $json->where('processed_count', 1)->where('failed', [])->etc());
+
+        expect($recurring->generatedTransactions()->count())->toBe(1);
+    });
+});
+
+describe('RecurringTransactionService ownership checks', function () {
+    it('moves a schedule to another of the users categories', function () {
+        $recurring = RecurringTransaction::factory()->expense()->create([
+            'user_id' => $this->user->id,
+            'account_id' => $this->account->id,
+            'category_id' => null,
+        ]);
+
+        BokkuServer::actingAs($this->user)
+            ->tool(UpdateRecurringTransactionTool::class, ['id' => $recurring->id, 'category_id' => $this->category->id])
+            ->assertOk();
+
+        expect($recurring->fresh()->category_id)->toBe($this->category->id);
+    });
+
+    it('refuses to move a schedule into another users category', function () {
+        $recurring = RecurringTransaction::factory()->expense()->create([
+            'user_id' => $this->user->id,
+            'account_id' => $this->account->id,
+            'category_id' => null,
+        ]);
+        $othersCategory = Category::factory()->expense()->create(['user_id' => $this->otherUser->id]);
+
+        BokkuServer::actingAs($this->user)
+            ->tool(UpdateRecurringTransactionTool::class, ['id' => $recurring->id, 'category_id' => $othersCategory->id])
+            ->assertHasErrors();
+
+        expect($recurring->fresh()->category_id)->toBeNull();
+    });
+
+    it('refuses a transfer into another users account', function () {
+        $othersAccount = Account::factory()->create(['user_id' => $this->otherUser->id]);
+
+        BokkuServer::actingAs($this->user)
+            ->tool(CreateRecurringTransactionTool::class, [
+                'type' => 'transfer',
+                'amount' => 500,
+                'description' => 'Sneaky transfer',
+                'frequency' => 'monthly',
+                'account_id' => $this->account->id,
+                'to_account_id' => $othersAccount->id,
+            ])
+            ->assertHasErrors(['Destination account not found or access denied.']);
+
+        expect(RecurringTransaction::where('description', 'Sneaky transfer')->exists())->toBeFalse();
+    });
+});
+
+it('reports a schedule that was paused after it was picked up as due', function () {
+    $recurring = RecurringTransaction::factory()->due()->expense()->withDescription('Gym')->create([
+        'user_id' => $this->user->id,
+        'account_id' => $this->account->id,
+        'category_id' => $this->category->id,
+    ]);
+    RecurringTransaction::retrieved(fn (RecurringTransaction $loaded) => $loaded->is_active = false);
+
+    BokkuServer::actingAs($this->user)->tool(ProcessDueRecurringTransactionsTool::class)
+        ->assertOk()
+        ->assertSee('Schedule was no longer due when processed.');
+
+    expect(Transaction::where('recurring_transaction_id', $recurring->id)->exists())->toBeFalse();
 });

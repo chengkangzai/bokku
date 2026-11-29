@@ -679,3 +679,54 @@ describe('AccountResource TransactionsRelationManager', function () {
             ->assertCountTableRecords(1);
     });
 });
+
+describe('AccountResource TransactionsRelationManager transfer details', function () {
+    it('shows the other side of each transfer and nothing for legacy transfers', function () {
+        $account = Account::factory()->create(['user_id' => $this->user->id, 'name' => 'Main']);
+        $savings = Account::factory()->create(['user_id' => $this->user->id, 'name' => 'Savings']);
+
+        $out = Transaction::factory()->transfer()->create([
+            'user_id' => $this->user->id,
+            'account_id' => $account->id,
+            'from_account_id' => $account->id,
+            'to_account_id' => $savings->id,
+        ]);
+        $in = Transaction::factory()->transfer()->create([
+            'user_id' => $this->user->id,
+            'account_id' => $savings->id,
+            'from_account_id' => $savings->id,
+            'to_account_id' => $account->id,
+        ]);
+        $legacy = Transaction::factory()->transfer()->create([
+            'user_id' => $this->user->id,
+            'account_id' => $account->id,
+            'from_account_id' => null,
+            'to_account_id' => $savings->id,
+        ]);
+        $expense = Transaction::factory()->expense()->create([
+            'user_id' => $this->user->id,
+            'account_id' => $account->id,
+        ]);
+
+        livewire(TransactionsRelationManager::class, [
+            'ownerRecord' => $account,
+            'pageClass' => EditAccount::class,
+        ])
+            ->assertCanSeeTableRecords([$out, $in, $legacy, $expense])
+            ->assertTableColumnStateSet('transfer_info', '→ Savings', $out)
+            ->assertTableColumnStateSet('transfer_info', '← Savings', $in)
+            ->assertTableColumnStateSet('transfer_info', null, $legacy)
+            ->assertTableColumnStateSet('transfer_info', null, $expense);
+    });
+
+    it('does not list another users transactions on the account', function () {
+        $account = Account::factory()->create(['user_id' => $this->user->id]);
+        $foreign = Transaction::factory()->expense()->create(['account_id' => $account->id]);
+
+        livewire(TransactionsRelationManager::class, [
+            'ownerRecord' => $account,
+            'pageClass' => EditAccount::class,
+        ])
+            ->assertCanNotSeeTableRecords([$foreign]);
+    });
+});

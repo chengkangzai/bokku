@@ -6,9 +6,7 @@ use App\Enums\TransactionType;
 use App\Models\Transaction;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
-use Filament\Forms\Components\TextInput;
 use Filament\Resources\RelationManagers\RelationManager;
-use Filament\Schemas\Schema;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\Summarizers\Sum;
 use Filament\Tables\Columns\TextColumn;
@@ -24,16 +22,6 @@ class TransactionsRelationManager extends RelationManager
     protected static ?string $title = 'Transactions';
 
     protected static ?string $recordTitleAttribute = 'description';
-
-    public function form(Schema $schema): Schema
-    {
-        return $schema
-            ->components([
-                TextInput::make('description')
-                    ->required()
-                    ->maxLength(255),
-            ]);
-    }
 
     protected function getTableQuery(): Builder
     {

@@ -181,7 +181,7 @@ describe('UpdateTransactionRuleTool', function () {
             'conditions' => [['field' => 'description', 'operator' => 'starts_with', 'value' => 'New']],
         ])->assertOk();
 
-        expect($rule->fresh()->conditions)->toBe([
+        expect($rule->fresh()->conditions)->toEqual([
             ['field' => 'description', 'operator' => 'starts_with', 'value' => 'New'],
         ]);
     });

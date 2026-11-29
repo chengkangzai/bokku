@@ -61,14 +61,7 @@ trait HasUserScopedTags
      */
     public function scopeWithAllUserTags(Builder $query, array $tags, int $userId): Builder
     {
-        $tagType = 'user_'.$userId;
-        foreach ($tags as $tag) {
-            $query->whereHas('tags', function ($q) use ($tag, $tagType) {
-                $q->where('name', $tag)->where('type', $tagType);
-            });
-        }
-
-        return $query;
+        return $query->withAllTags($tags, 'user_'.$userId);
     }
 
     /**

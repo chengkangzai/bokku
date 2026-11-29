@@ -214,10 +214,7 @@ class Account extends Model
 
     public function hasSufficientBalance(float $amount): bool
     {
-        // For loan accounts, spending increases the outstanding amount (more negative)
-        // For regular accounts, check if balance is sufficient
-        if ($this->type === AccountType::Loan) {
-            // Loans can always go more negative (no credit limit check for now)
+        if ($this->isLiability()) {
             return true;
         }
 
@@ -231,15 +228,13 @@ class Account extends Model
         }
 
         $currentBalance = $this->balance;
-        $afterBalance = $currentBalance - $amount;
 
-        if ($this->type === AccountType::Loan) {
-            $currentOutstanding = abs($currentBalance);
-            $newOutstanding = abs($afterBalance);
-
-            return "Current outstanding: {$this->currency} ".number_format($currentOutstanding, 2).
-                   " → New outstanding: {$this->currency} ".number_format($newOutstanding, 2);
+        if ($this->isLiability()) {
+            return "Current outstanding: {$this->currency} ".number_format($currentBalance, 2).
+                   " → New outstanding: {$this->currency} ".number_format($currentBalance + $amount, 2);
         }
+
+        $afterBalance = $currentBalance - $amount;
 
         $balanceText = "Current balance: {$this->currency} ".number_format($currentBalance, 2);
 

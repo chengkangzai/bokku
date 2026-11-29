@@ -101,3 +101,24 @@ it('navigates months with the pager', function () {
         ->call('nextMonth')
         ->assertSet('month', now()->format('Y-m'));
 });
+
+it('falls back to the current month when the month is not a valid date', function () {
+    livewire(ProfitAndLoss::class)
+        ->set('month', 'garbage')
+        ->assertSuccessful()
+        ->assertSee(now()->format('M Y'))
+        ->call('previousMonth')
+        ->assertSet('month', now()->subMonthNoOverflow()->format('Y-m'));
+});
+
+it('links an uncategorized expense line to the uncategorized transactions filter', function () {
+    Transaction::factory()->expense()->withAmount(42)->create([
+        'user_id' => $this->user->id,
+        'category_id' => null,
+        'date' => now(),
+    ]);
+
+    livewire(ProfitAndLoss::class)
+        ->assertSee('filters%5Buncategorized%5D%5BisActive%5D=1', false)
+        ->assertSee('filters%5Btype%5D%5Bvalue%5D=expense', false);
+});

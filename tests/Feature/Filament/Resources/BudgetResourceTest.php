@@ -571,3 +571,37 @@ describe('BudgetResource Progress Calculations', function () {
         expect($budget->isOverBudget())->toBeTrue();
     });
 });
+
+describe('BudgetResource status filter', function () {
+    it('filters budgets by spending status', function (string $status) {
+        $budgets = collect(['under' => 10, 'near' => 85, 'over' => 120])->map(function (int $spent) {
+            $category = Category::factory()->expense()->create(['user_id' => $this->user->id]);
+            $budget = Budget::factory()->create([
+                'user_id' => $this->user->id,
+                'category_id' => $category->id,
+                'amount' => 100,
+                'period' => 'monthly',
+                'start_date' => now()->startOfMonth(),
+            ]);
+
+            Transaction::factory()->expense()->withAmount($spent)->create([
+                'user_id' => $this->user->id,
+                'account_id' => $this->account->id,
+                'category_id' => $category->id,
+                'date' => now()->startOfMonth()->addDay(),
+            ]);
+
+            return $budget;
+        });
+
+        livewire(ListBudgets::class)
+            ->filterTable('status', $status)
+            ->assertCanSeeTableRecords([$budgets[$status]])
+            ->assertCanNotSeeTableRecords($budgets->except($status))
+            ->assertCountTableRecords(1);
+    })->with([
+        'under budget' => 'under',
+        'near the limit' => 'near',
+        'over budget' => 'over',
+    ]);
+});

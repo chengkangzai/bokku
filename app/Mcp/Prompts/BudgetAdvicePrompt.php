@@ -65,20 +65,20 @@ class BudgetAdvicePrompt extends Prompt
             ->where('type', 'expense')
             ->whereMonth('date', now()->month)
             ->whereYear('date', now()->year)
-            ->sum('amount');
+            ->sum('amount') / 100;
 
         $lastMonth = Transaction::where('user_id', $userId)
             ->where('category_id', $category->id)
             ->where('type', 'expense')
             ->whereMonth('date', now()->subMonth()->month)
             ->whereYear('date', now()->subMonth()->year)
-            ->sum('amount');
+            ->sum('amount') / 100;
 
-        $threeMonthAvg = Transaction::where('user_id', $userId)
+        $threeMonthAvg = round(Transaction::where('user_id', $userId)
             ->where('category_id', $category->id)
             ->where('type', 'expense')
             ->where('date', '>=', now()->subMonths(3))
-            ->sum('amount') / 3;
+            ->sum('amount') / 100 / 3, 2);
 
         $trend = $lastMonth > 0
             ? round((($thisMonth - $lastMonth) / $lastMonth) * 100, 1)
@@ -125,13 +125,13 @@ class BudgetAdvicePrompt extends Prompt
             ->where('type', 'income')
             ->whereMonth('date', now()->month)
             ->whereYear('date', now()->year)
-            ->sum('amount');
+            ->sum('amount') / 100;
 
         $monthlyExpenses = Transaction::where('user_id', $userId)
             ->where('type', 'expense')
             ->whereMonth('date', now()->month)
             ->whereYear('date', now()->year)
-            ->sum('amount');
+            ->sum('amount') / 100;
 
         $topCategories = Transaction::where('user_id', $userId)
             ->where('type', 'expense')
@@ -145,6 +145,8 @@ class BudgetAdvicePrompt extends Prompt
             ->take(5);
 
         $categoryList = $topCategories->map(fn ($amount, $name) => "- {$name}: \${$amount}")->implode("\n");
+
+        $netSavings = $monthlyIncome - $monthlyExpenses;
 
         $savingsRate = $monthlyIncome > 0
             ? round((($monthlyIncome - $monthlyExpenses) / $monthlyIncome) * 100, 1)
@@ -162,7 +164,8 @@ class BudgetAdvicePrompt extends Prompt
             **This Month's Overview:**
             - Total Income: \${$monthlyIncome}
             - Total Expenses: \${$monthlyExpenses}
-            - Net Savings: \${$savingsRate}%
+            - Net Savings: \${$netSavings}
+            - Savings Rate: {$savingsRate}%
 
             **Top Spending Categories:**
             {$categoryList}

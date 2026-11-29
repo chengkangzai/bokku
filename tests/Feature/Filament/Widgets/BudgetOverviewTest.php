@@ -141,4 +141,31 @@ describe('BudgetOverview Widget', function () {
             ->assertOk()
             ->assertCanSeeTableRecords([$budget]);
     });
+
+    it('labels each budget by how much of it is spent', function (float $spent, string $label, string $color) {
+        $category = Category::factory()->expense()->create(['user_id' => $this->user->id]);
+
+        $budget = Budget::factory()->monthly()->create([
+            'user_id' => $this->user->id,
+            'category_id' => $category->id,
+            'amount' => 100.00,
+        ]);
+
+        Transaction::factory()->expense()->withAmount($spent)->create([
+            'user_id' => $this->user->id,
+            'category_id' => $category->id,
+            'account_id' => $this->account->id,
+            'date' => now(),
+        ]);
+
+        livewire(BudgetOverview::class)
+            ->assertTableColumnStateSet('status', $label, $budget)
+            ->assertTableColumnFormattedStateSet('progress', min(100, (int) $spent).'%', $budget);
+
+        expect($budget->getStatusColor())->toBe($color);
+    })->with([
+        'over budget' => [120.00, 'Over Budget', 'danger'],
+        'near the limit' => [85.00, 'Near Limit', 'warning'],
+        'on track' => [30.00, 'On Track', 'success'],
+    ]);
 });

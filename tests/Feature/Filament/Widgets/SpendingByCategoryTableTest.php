@@ -71,3 +71,24 @@ it('handles empty data gracefully', function () {
     livewire(SpendingByCategoryTable::class)
         ->assertSuccessful();
 });
+
+it('splits spending into percentage shares per category', function () {
+    $food = Category::factory()->expense()->create(['user_id' => $this->user->id, 'name' => 'Food']);
+    $fuel = Category::factory()->expense()->create(['user_id' => $this->user->id, 'name' => 'Fuel']);
+
+    Transaction::factory()->expense()->withAmount(30)->create(['user_id' => $this->user->id, 'category_id' => $food->id, 'date' => now()]);
+    Transaction::factory()->expense()->withAmount(10)->create(['user_id' => $this->user->id, 'category_id' => $fuel->id, 'date' => now()]);
+
+    $records = livewire(SpendingByCategoryTable::class)->instance()->getTableRecords();
+
+    expect($records->pluck('percentage', 'name')->all())->toBe(['Food' => 75.0, 'Fuel' => 25.0]);
+});
+
+it('gives a zero share when all spending in range is zero', function () {
+    $category = Category::factory()->expense()->create(['user_id' => $this->user->id, 'name' => 'Freebies']);
+    Transaction::factory()->expense()->withAmount(0)->create(['user_id' => $this->user->id, 'category_id' => $category->id, 'date' => now()]);
+
+    $records = livewire(SpendingByCategoryTable::class)->instance()->getTableRecords();
+
+    expect($records->sole()->percentage)->toBe(0);
+});

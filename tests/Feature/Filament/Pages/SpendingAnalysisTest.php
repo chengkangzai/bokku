@@ -239,3 +239,23 @@ describe('IncomeSourcesWidget', function () {
             ->assertSee('Salary');
     });
 });
+
+it('falls back to the current month when the month is not a valid date', function () {
+    livewire(SpendingAnalysis::class)
+        ->set('month', 'garbage')
+        ->assertSuccessful()
+        ->assertSee(now()->format('M Y'))
+        ->call('previousMonth')
+        ->assertSet('month', now()->subMonthNoOverflow()->format('Y-m'));
+});
+
+it('links uncategorized spending to the uncategorized transactions filter', function () {
+    Transaction::factory()->expense()->withAmount(15)->create([
+        'user_id' => $this->user->id,
+        'category_id' => null,
+        'date' => now(),
+    ]);
+
+    livewire(SpendingAnalysis::class)
+        ->assertSee('filters%5Buncategorized%5D%5BisActive%5D=1', false);
+});

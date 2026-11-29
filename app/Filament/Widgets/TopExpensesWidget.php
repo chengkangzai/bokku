@@ -58,6 +58,7 @@ class TopExpensesWidget extends TableWidget
             ->groupBy('categories.id', 'categories.name', 'categories.color')
             ->orderByDesc('total')
             ->limit(5)
+            ->withCasts(['total' => 'integer'])
             ->get();
 
         $totalAmount = $data->sum('total');

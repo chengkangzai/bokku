@@ -22,7 +22,8 @@ class FinancialHealthPrompt extends Prompt
 
         $accounts = Account::where('user_id', $userId)->get();
 
-        $totalBalance = $accounts->sum('balance');
+        $totalBalance = $accounts->sum(fn (Account $account): float => $account->isLiability() ? -$account->balance : $account->balance);
+        $liquidAssets = $accounts->reject(fn (Account $account): bool => $account->isLiability())->sum('balance');
 
         $accountsByType = $accounts->groupBy('type')->map(fn ($group) => [
             'count' => $group->count(),
@@ -34,12 +35,12 @@ class FinancialHealthPrompt extends Prompt
         $threeMonthIncome = Transaction::where('user_id', $userId)
             ->where('type', 'income')
             ->where('date', '>=', now()->subMonths(3))
-            ->sum('amount');
+            ->sum('amount') / 100;
 
         $threeMonthExpenses = Transaction::where('user_id', $userId)
             ->where('type', 'expense')
             ->where('date', '>=', now()->subMonths(3))
-            ->sum('amount');
+            ->sum('amount') / 100;
 
         $avgMonthlyIncome = $threeMonthIncome / 3;
         $avgMonthlyExpenses = $threeMonthExpenses / 3;
@@ -50,7 +51,7 @@ class FinancialHealthPrompt extends Prompt
             : 0;
 
         $emergencyFundMonths = $avgMonthlyExpenses > 0
-            ? round($totalBalance / $avgMonthlyExpenses, 1)
+            ? round($liquidAssets / $avgMonthlyExpenses, 1)
             : 0;
 
         $lastMonthTransactions = Transaction::where('user_id', $userId)

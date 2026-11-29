@@ -112,3 +112,44 @@ it('cannot view another users statement', function () {
 
     $this->get(StatementResource::getUrl('view', ['record' => $theirs]))->assertNotFound();
 });
+
+describe('statement preview and duplicate dates', function () {
+    beforeEach(function () {
+        livewire(CreateStatement::class)
+            ->fillForm(['account_id' => $this->card->id, 'closing_date' => '2026-09-13', 'closing_balance' => 150])
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        Transaction::factory()->expense()->withAmount(30)->create([
+            'user_id' => $this->user->id, 'account_id' => $this->card->id, 'date' => '2026-10-05',
+        ]);
+    });
+
+    it('previews both the balance and continuity checks for the next statement', function () {
+        livewire(CreateStatement::class)
+            ->fillForm(['account_id' => $this->card->id, 'closing_date' => '2026-10-13', 'closing_balance' => 180])
+            ->assertSee('✓ Bokku balance MYR 180.00 vs statement MYR 180.00 (difference 0.00).')
+            ->assertSee('✓ Previous statement 2026-09-13 closed at MYR 150.00; plus these entries gives MYR 180.00 (difference 0.00).');
+    });
+
+    it('flags a broken chain in the continuity preview', function () {
+        livewire(CreateStatement::class)
+            ->fillForm(['account_id' => $this->card->id, 'closing_date' => '2026-10-13', 'closing_balance' => 200])
+            ->assertSee('✗ Previous statement 2026-09-13 closed at MYR 150.00; plus these entries gives MYR 180.00');
+    });
+
+    it('explains in the preview why a statement date cannot be used', function () {
+        livewire(CreateStatement::class)
+            ->fillForm(['account_id' => $this->card->id, 'closing_date' => '2026-09-13', 'closing_balance' => 150])
+            ->assertSee('A statement for this account already exists on 2026-09-13');
+    });
+
+    it('refuses to save a second statement on the same date', function () {
+        livewire(CreateStatement::class)
+            ->fillForm(['account_id' => $this->card->id, 'closing_date' => '2026-09-13', 'closing_balance' => 150])
+            ->call('create')
+            ->assertNotified('Statement could not be checked');
+
+        expect(Statement::count())->toBe(1);
+    });
+});

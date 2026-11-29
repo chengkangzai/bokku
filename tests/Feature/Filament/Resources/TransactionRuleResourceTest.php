@@ -9,6 +9,8 @@ use App\Models\Category;
 use App\Models\Transaction;
 use App\Models\TransactionRule;
 use App\Models\User;
+use Filament\Actions\Testing\TestAction;
+use Filament\Forms\Components\Repeater;
 
 use function Pest\Livewire\livewire;
 
@@ -43,7 +45,7 @@ describe('TransactionRuleResource Page Rendering', function () {
 describe('TransactionRuleResource CRUD Operations', function () {
     it('can create rule with description condition and category action', function () {
         // Use Repeater::fake() to disable UUID generation for testing
-        \Filament\Forms\Components\Repeater::fake();
+        Repeater::fake();
 
         livewire(CreateTransactionRule::class)
             ->fillForm([
@@ -90,7 +92,7 @@ describe('TransactionRuleResource CRUD Operations', function () {
 
     it('can create rule with amount condition and tag action', function () {
         // Use Repeater::fake() to disable UUID generation for testing
-        \Filament\Forms\Components\Repeater::fake();
+        Repeater::fake();
 
         livewire(CreateTransactionRule::class)
             ->fillForm([
@@ -126,7 +128,7 @@ describe('TransactionRuleResource CRUD Operations', function () {
 
     it('can create rule with multiple conditions and actions', function () {
         // Use Repeater::fake() to disable UUID generation
-        \Filament\Forms\Components\Repeater::fake();
+        Repeater::fake();
 
         livewire(CreateTransactionRule::class)
             ->fillForm([
@@ -398,7 +400,7 @@ describe('TransactionRuleResource Actions', function () {
 
 describe('TransactionRuleResource Form Validation', function () {
     it('requires name field', function () {
-        \Filament\Forms\Components\Repeater::fake();
+        Repeater::fake();
         livewire(CreateTransactionRule::class)
             ->fillForm([
                 'name' => '',
@@ -421,7 +423,7 @@ describe('TransactionRuleResource Form Validation', function () {
     });
 
     it('requires at least one condition', function () {
-        \Filament\Forms\Components\Repeater::fake();
+        Repeater::fake();
         livewire(CreateTransactionRule::class)
             ->fillForm([
                 'name' => 'Test Rule',
@@ -438,7 +440,7 @@ describe('TransactionRuleResource Form Validation', function () {
     });
 
     it('requires at least one action', function () {
-        \Filament\Forms\Components\Repeater::fake();
+        Repeater::fake();
         livewire(CreateTransactionRule::class)
             ->fillForm([
                 'name' => 'Test Rule',
@@ -456,7 +458,7 @@ describe('TransactionRuleResource Form Validation', function () {
     });
 
     it('validates condition fields are required', function () {
-        \Filament\Forms\Components\Repeater::fake();
+        Repeater::fake();
         livewire(CreateTransactionRule::class)
             ->fillForm([
                 'name' => 'Test Rule',
@@ -479,7 +481,7 @@ describe('TransactionRuleResource Form Validation', function () {
     });
 
     it('validates action fields are required', function () {
-        \Filament\Forms\Components\Repeater::fake();
+        Repeater::fake();
         livewire(CreateTransactionRule::class)
             ->fillForm([
                 'name' => 'Test Rule',
@@ -499,5 +501,121 @@ describe('TransactionRuleResource Form Validation', function () {
             ])
             ->call('create')
             ->assertHasFormErrors(['actions.0.tag' => 'required']);
+    });
+});
+
+describe('TransactionRuleResource templates', function () {
+    it('creates an active rule from a template and opens it for editing', function (string $template, string $name, string $applyTo) {
+        livewire(ListTransactionRules::class)
+            ->callAction('templates', ['template' => $template])
+            ->assertHasNoActionErrors()
+            ->assertNotified('Rule Created from Template');
+
+        $rule = TransactionRule::where('user_id', $this->user->id)->sole();
+
+        expect($rule->name)->toBe($name)
+            ->and($rule->apply_to)->toBe($applyTo)
+            ->and($rule->is_active)->toBeTrue()
+            ->and($rule->priority)->toBe(50)
+            ->and($rule->conditions)->not->toBeEmpty()
+            ->and($rule->actions)->not->toBeEmpty();
+    })->with([
+        'ride sharing' => ['ride_sharing', 'Categorize Ride Sharing', 'expense'],
+        'food delivery' => ['food_delivery', 'Categorize Food Delivery', 'expense'],
+        'subscriptions' => ['subscriptions', 'Tag Monthly Subscriptions', 'expense'],
+        'large purchases' => ['large_purchases', 'Tag Large Purchases', 'all'],
+        'coffee shops' => ['coffee_shops', 'Categorize Coffee Shops', 'expense'],
+        'online shopping' => ['online_shopping', 'Categorize Online Shopping', 'expense'],
+        'salary' => ['salary', 'Categorize Salary', 'income'],
+        'utilities' => ['utilities', 'Categorize Utilities', 'expense'],
+    ]);
+
+    it('requires a template to be chosen', function () {
+        livewire(ListTransactionRules::class)
+            ->callAction('templates', ['template' => null])
+            ->assertHasActionErrors(['template' => 'required']);
+
+        expect(TransactionRule::where('user_id', $this->user->id)->count())->toBe(0);
+    });
+});
+
+describe('TransactionRuleResource duplicate and badges', function () {
+    it('duplicates a rule with a fresh usage count', function () {
+        $rule = TransactionRule::factory()->create([
+            'user_id' => $this->user->id,
+            'name' => 'Grab rides',
+            'times_applied' => 12,
+            'last_applied_at' => now(),
+        ]);
+
+        livewire(ListTransactionRules::class)
+            ->callAction(TestAction::make('duplicate')->table($rule))
+            ->assertNotified('Rule Duplicated');
+
+        $copy = TransactionRule::where('name', 'Grab rides (Copy)')->sole();
+
+        expect($copy->user_id)->toBe($this->user->id)
+            ->and($copy->times_applied)->toBe(0)
+            ->and($copy->last_applied_at)->toBeNull()
+            ->and($copy->conditions)->toEqual($rule->conditions)
+            ->and($rule->refresh()->times_applied)->toBe(12);
+    });
+
+    it('colours the applied badge by how often the rule ran', function (int $timesApplied, string $color) {
+        $rule = TransactionRule::factory()->create(['user_id' => $this->user->id, 'times_applied' => $timesApplied]);
+
+        livewire(ListTransactionRules::class)
+            ->assertTableColumnFormattedStateSet('times_applied', number_format($timesApplied).' times', $rule)
+            ->tap(fn ($component) => expect(
+                $component->instance()->getTable()->getColumn('times_applied')->record($rule)->getColor($timesApplied)
+            )->toBe($color));
+    })->with([
+        'never' => [0, 'gray'],
+        'a few' => [5, 'info'],
+        'regular' => [20, 'success'],
+        'heavy' => [120, 'warning'],
+    ]);
+
+    it('creates a rule with a category condition', function () {
+        Repeater::fake();
+
+        livewire(CreateTransactionRule::class)
+            ->fillForm([
+                'name' => 'Not food',
+                'apply_to' => 'expense',
+                'priority' => 10,
+                'conditions' => [
+                    ['field' => 'category_id', 'operator' => 'not_equals', 'value' => $this->category1->id],
+                ],
+                'actions' => [
+                    ['type' => 'add_tag', 'tag' => 'non-food'],
+                ],
+            ])
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        $rule = TransactionRule::where('name', 'Not food')->sole();
+
+        expect($rule->conditions[0])->toMatchArray(['field' => 'category_id', 'operator' => 'not_equals'])
+            ->and((int) $rule->conditions[0]['value'])->toBe($this->category1->id);
+    });
+
+    it('rejects an operator that does not fit the category field', function () {
+        Repeater::fake();
+
+        livewire(CreateTransactionRule::class)
+            ->fillForm([
+                'name' => 'Bad operator',
+                'apply_to' => 'expense',
+                'priority' => 10,
+                'conditions' => [
+                    ['field' => 'category_id', 'operator' => 'regex', 'value' => $this->category1->id],
+                ],
+                'actions' => [
+                    ['type' => 'add_tag', 'tag' => 'x'],
+                ],
+            ])
+            ->call('create')
+            ->assertHasFormErrors(['conditions.0.operator']);
     });
 });

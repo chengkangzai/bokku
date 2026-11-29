@@ -112,6 +112,7 @@ class Transaction extends Model implements HasMedia
         });
 
         static::updated(function (Transaction $transaction) {
+            $transaction->forgetStaleRelations();
             $transaction->updateAccountBalances();
             $transaction->updateReplacedAccountBalances();
             $transaction->payee?->recalculateTotalAmount();
@@ -181,6 +182,26 @@ class Transaction extends Model implements HasMedia
     public function appliedRule(): BelongsTo
     {
         return $this->belongsTo(TransactionRule::class, 'applied_rule_id');
+    }
+
+    /**
+     * Drop loaded relations whose foreign key just changed, so balance and
+     * payee recalculations read the new records instead of the old ones.
+     */
+    protected function forgetStaleRelations(): void
+    {
+        $relations = [
+            'account_id' => 'account',
+            'from_account_id' => 'fromAccount',
+            'to_account_id' => 'toAccount',
+            'payee_id' => 'payee',
+        ];
+
+        foreach ($relations as $column => $relation) {
+            if ($this->wasChanged($column)) {
+                $this->unsetRelation($relation);
+            }
+        }
     }
 
     /**

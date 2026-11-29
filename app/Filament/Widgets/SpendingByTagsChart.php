@@ -9,6 +9,7 @@ use Filament\Schemas\Schema;
 use Filament\Widgets\ChartWidget;
 use Filament\Widgets\ChartWidget\Concerns\HasFiltersSchema;
 use Illuminate\Support\Facades\DB;
+use Spatie\Tags\Tag;
 
 class SpendingByTagsChart extends ChartWidget
 {
@@ -62,6 +63,7 @@ class SpendingByTagsChart extends ChartWidget
             })
             ->join('tags', 'taggables.tag_id', '=', 'tags.id')
             ->select(
+                'tags.id',
                 'tags.name',
                 DB::raw('SUM(transactions.amount) as total')
             )
@@ -77,10 +79,12 @@ class SpendingByTagsChart extends ChartWidget
             ];
         }
 
+        $names = Tag::findMany($data->pluck('id'))->pluck('name', 'id');
+
         $colors = $this->generateColors($data->count());
 
         return [
-            'labels' => $data->pluck('name')->toArray(),
+            'labels' => $data->map(fn ($item) => $names[$item->id] ?? $item->name)->values()->toArray(),
             'datasets' => [
                 [
                     'data' => $data->pluck('total')->toArray(),

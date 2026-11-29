@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\TransactionType;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -162,7 +163,12 @@ class TransactionRule extends Model
         $accountId = $action['account_id'] ?? null;
         if ($accountId && ! $transaction->is_reconciled && Account::where('id', $accountId)->where('user_id', $transaction->user_id)->exists()) {
             $transaction->account_id = $accountId;
-            $transaction->saveQuietly();
+
+            if ($transaction->type === TransactionType::Transfer) {
+                $transaction->from_account_id = $accountId;
+            }
+
+            $transaction->save();
         }
     }
 
