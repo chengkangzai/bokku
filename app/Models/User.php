@@ -170,7 +170,7 @@ class User extends Authenticatable implements FilamentUser
 
         $cutoffs = collect(range($months - 1, 0))
             ->mapWithKeys(function (int $monthsAgo): array {
-                $month = now()->subMonths($monthsAgo);
+                $month = now()->subMonthsNoOverflow($monthsAgo);
 
                 return [$month->format('Y-m') => $month->endOfMonth()];
             });

@@ -217,9 +217,22 @@ describe('User Net Worth History', function () {
         $history = $user->netWorthHistory();
 
         expect($history)->toHaveCount(12)
-            ->and(array_key_first($history))->toBe(now()->subMonths(11)->format('Y-m'))
+            ->and(array_key_first($history))->toBe(now()->subMonthsNoOverflow(11)->format('Y-m'))
             ->and(array_key_last($history))->toBe(now()->format('Y-m'));
     });
+
+    it('keeps one bucket per month on days that overflow shorter months', function (string $today, string $firstMonth) {
+        $this->travelTo($today);
+
+        $history = User::factory()->create()->netWorthHistory();
+
+        expect($history)->toHaveCount(12)
+            ->and(array_key_first($history))->toBe($firstMonth)
+            ->and(array_keys($history))->toContain('2026-02');
+    })->with([
+        'end of November' => ['2026-11-29', '2025-12'],
+        'end of January' => ['2027-01-31', '2026-02'],
+    ]);
 
     it('respects the requested number of months', function () {
         $user = User::factory()->create();

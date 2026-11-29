@@ -63,7 +63,6 @@ class AccountResource extends Resource
                         TextInput::make('initial_balance')
                             ->required(fn (Component $livewire) => ! $livewire instanceof EditAccount)
                             ->money()
-                            ->numeric(fn (Component $livewire) => ! $livewire instanceof EditAccount)
                             ->dehydrated(fn (Component $livewire) => ! $livewire instanceof EditAccount)
                             ->default(0)
                             ->prefix('MYR')
