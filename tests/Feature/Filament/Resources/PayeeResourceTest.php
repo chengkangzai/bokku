@@ -248,6 +248,6 @@ describe('PayeeResource User Data Scoping', function () {
         $otherPayee = Payee::factory()->create(['user_id' => $otherUser->id]);
 
         $this->get(PayeeResource::getUrl('edit', ['record' => $otherPayee]))
-            ->assertSuccessful();
+            ->assertNotFound();
     });
 });

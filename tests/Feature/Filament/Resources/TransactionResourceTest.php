@@ -325,11 +325,8 @@ describe('TransactionResource User Data Scoping', function () {
         $otherUser = User::factory()->create();
         $otherTransaction = Transaction::factory()->create(['user_id' => $otherUser->id]);
 
-        // Since no proper authorization policies are set up, the edit page will render
-        // but won't show any data due to the modifyQueryUsing filter
-        // This tests that data scoping is working at the query level
         $this->get(TransactionResource::getUrl('edit', ['record' => $otherTransaction]))
-            ->assertSuccessful(); // The page loads but with filtered data
+            ->assertNotFound();
     });
 
     it('only shows user accounts in account selects', function () {

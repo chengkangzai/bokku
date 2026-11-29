@@ -268,11 +268,8 @@ describe('CategoryResource User Data Scoping', function () {
         $otherUser = User::factory()->create();
         $otherCategory = Category::factory()->create(['user_id' => $otherUser->id]);
 
-        // Since no proper authorization policies are set up, the edit page will render
-        // but won't show any data due to the modifyQueryUsing filter
-        // This tests that data scoping is working at the query level
         $this->get(CategoryResource::getUrl('edit', ['record' => $otherCategory]))
-            ->assertSuccessful(); // The page loads but with filtered data
+            ->assertNotFound();
     });
 });
 

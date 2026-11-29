@@ -363,11 +363,8 @@ describe('AccountResource User Data Scoping', function () {
         $otherUser = User::factory()->create();
         $otherAccount = Account::factory()->create(['user_id' => $otherUser->id]);
 
-        // Since no proper authorization policies are set up, the edit page will render
-        // but won't show any data due to the modifyQueryUsing filter
-        // This tests that data scoping is working at the query level
         $this->get(AccountResource::getUrl('edit', ['record' => $otherAccount]))
-            ->assertSuccessful(); // The page loads but with filtered data
+            ->assertNotFound();
     });
 });
 
